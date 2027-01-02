@@ -59,6 +59,10 @@ for (const color of ['green','red','yellow']) for (const size of [16,18,22,32,36
     if color=="red":
      pixels=(im.getpixel((x,y)) for x in range(size//2,size) for y in range(size//2,size))
      assert any(r>g+100 and r>b+100 and alpha>160 for r,g,b,alpha in pixels),(size,"missing red ring")
+   if color=="green":
+    badge=(9,132,86,255)
+    assert sum(b.getpixel((x,y))==badge for x in range(size) for y in range(size))>=8
+    if size==32: assert b.getpixel((25,25))==badge
    if size==32:
     assert (out/f'js-{color}-{size}.png').read_bytes()==(root/f'companion/assets/tray-icon-{color}.png').read_bytes()
  print(f'PASS: Swift/JS 18 combinations, silhouette IoU >= {minimum:.3f}; state color, dimensions, transparency verified.')

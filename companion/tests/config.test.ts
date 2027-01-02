@@ -881,7 +881,7 @@ describe("saveConfig vision inherit does not persist env-sourced keys", { concur
         fallback: "metadata",
         cache_ttl_seconds: 300,
       },
-    }, { llmKey: true, visionKey: true })
+    }, { llmKey: true, visionKey: true, allowEnvironmentEndpoint: true })
   })
 
   after(() => {
