@@ -1,8 +1,8 @@
 """Opt-in macOS integration check. See docs/superpowers/specs/2027-01-01-model-protocols.md.
 
 Use an extracted application. Starts no tray, touches no installed profile and
-makes no billable model calls. The two HTTP servers record routing and counts
-only. Use a synthetic, never personal, speech sample for the optional local test.
+makes no billable model calls. The servers hold only synthetic data in memory.
+Use a synthetic, never personal, speech sample for the optional local test.
 """
 
 import argparse
@@ -227,6 +227,19 @@ class Provider(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
+    def do_GET(self):
+        source = self.server.evidence
+        content = source.site(self.path) if source else None
+        if not content:
+            return self.send_error(404)
+        data = content.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_POST(self):
         peer = self.server
         try:
@@ -243,11 +256,15 @@ class Provider(http.server.BaseHTTPRequestHandler):
             ordinal = sum(s for f, s, _ in peer.records if f == fmt)
             peer.records.append((fmt, stream, b"You are a skill matching assistant" in body))
             call_id = "call_" + fmt.replace("-", "_")
-            if stream:
+            if stream and not peer.scenario:
                 check(ordinal < 2 and TOOL in json.dumps(payload.get("tools")), "unexpected tool round")
                 if ordinal:
                     verify_reply(fmt, payload, call_id)
             reply, chunks = replies(fmt, call_id, stream and ordinal == 0)
+            if stream and peer.scenario:
+                delta = peer.scenario.respond(payload)
+                chunks[0]["choices"][0]["delta"] = delta
+                chunks[-1]["choices"][0]["finish_reason"] = "tool_calls" if "tool_calls" in delta else "stop"
             if stream:
                 data = "".join(
                     (f"event: {c['type']}\n" if fmt == "anthropic" else "")
@@ -278,6 +295,7 @@ def provider():
         server.key = "local-" + secrets.token_hex(16)
         server.url = f"http://{HOST}:{server.server_port}/v1"
         server.records, server.errors, server.active = [], [], None
+        server.evidence = server.scenario = None
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -456,6 +474,11 @@ def main():
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("app", type=Path, help="extracted CMspark.app")
     args.add_argument(
+        "--cooperation",
+        action="store_true",
+        help="run the two-branch approval and retry scenario instead of the protocol sweep",
+    )
+    args.add_argument(
         "--tinyasr-fixtures",
         type=Path,
         help="optional synthetic Mandarin WAV, transcript and two pinned weights",
@@ -524,7 +547,12 @@ def main():
         }""")
         send(page, {"type": "ws.setSecret", "secret": secret})
         page.wait_for_function("()=>observed.ready")
-        exercise(page, peers)
+        if options.cooperation:
+            from panel_cooperation import Scenario
+
+            Scenario(NONCE).exercise(page, peers)
+        else:
+            exercise(page, peers)
         for peer in peers:
             peer.active = None
         if fixtures:
