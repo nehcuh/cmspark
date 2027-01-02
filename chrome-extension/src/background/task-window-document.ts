@@ -13,11 +13,28 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
   // Web editors and custom lists can put drafts or selections in ordinary
   // text nodes. Use one exclusion rule for page text, labels and locators.
   const privateRegion = '[contenteditable],[role~="textbox" i],[role~="searchbox" i],[role~="combobox" i],' +
-    '[role~="listbox" i],[role~="option" i],[role~="spinbutton" i],datalist,option'
+    '[role~="listbox" i],[role~="option" i],[role~="spinbutton" i],[aria-haspopup="listbox" i],' +
+    '[aria-autocomplete],[aria-activedescendant],[aria-valuetext],datalist,option'
   const skipText = "input,select,textarea,script,style,template,noscript,iframe,object," + privateRegion
   const inactive = "[hidden],[aria-hidden=true],[inert]"
+  const opensList = (el: Element) => ["aria-controls", "aria-owns"].some(attr =>
+    (el.getAttribute(attr) ?? "").split(/\s+/).some(id => id && document.getElementById(id)?.matches('[role~="listbox" i],select,datalist')))
+  const privateField = (el: Element) => {
+    if (el.closest(privateRegion)) return true
+    for (let p = el.closest("[aria-controls],[aria-owns]"); p; p = p.parentElement?.closest("[aria-controls],[aria-owns]") ?? null) {
+      if (opensList(p)) return true
+    }
+    return false
+  }
+  const collapsed = (el: Element) => {
+    for (let node: Element | null = el; node?.parentElement; node = node.parentElement) {
+      const parent: Element = node.parentElement
+      if (parent.matches("details:not([open])") && node !== parent.querySelector(":scope > summary")) return true
+    }
+    return false
+  }
   const displayText = (root: Element | null, includeLinks = true) => {
-    if (!root || root.closest(skipText + "," + inactive)) return ""
+    if (!root || privateField(root) || collapsed(root) || root.closest(skipText + "," + inactive)) return ""
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
         const parent = node.parentElement
@@ -25,7 +42,7 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
           return NodeFilter.FILTER_REJECT
         }
         if (!(node instanceof Element)) return NodeFilter.FILTER_ACCEPT
-        if (node.matches(skipText + "," + inactive) || !includeLinks && node.matches("a[href]")) return NodeFilter.FILTER_REJECT
+        if (node.matches(skipText + "," + inactive) || opensList(node) || !includeLinks && node.matches("a[href]")) return NodeFilter.FILTER_REJECT
         const style = getComputedStyle(node)
         if (style.display === "none" || style.visibility !== "visible" ||
             style.opacity === "0" || style.contentVisibility === "hidden") return NodeFilter.FILTER_REJECT
@@ -34,28 +51,58 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
     })
     const out: string[] = []
     const range = document.createRange()
+    let previous: Element | null = null
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const text = node.textContent?.trim()
+      const text = node.textContent
       if (!text) continue
-      // The parent can have a box even when a text node has no layout.
       range.selectNodeContents(node)
-      if (range.getClientRects().length) out.push(text)
+      if (!range.getClientRects().length) continue
+      // Adjacent inline nodes can be parts of one word. Preserve real
+      // spaces, and separate distinct blocks without splitting those words.
+      let block = node.parentElement
+      while (block && block !== root && /^(inline|contents)$/.test(getComputedStyle(block).display)) block = block.parentElement
+      if (previous && previous !== block) out.push(" ")
+      out.push(text)
+      previous = block
     }
-    return out.join(" ")
+    return out.join("").replace(/\s+/g, " ").trim()
   }
   // A challenge can sit below the fold or behind a notice. Never use the
   // stricter action hit test to dismiss evidence of a challenge.
   const rendered = (el: Element) => {
     const bounds = el.getBoundingClientRect()
-    if (bounds.width < 1 || bounds.height < 1 || getComputedStyle(el).visibility !== "visible") return false
+    if (collapsed(el) || bounds.width < 1 || bounds.height < 1 || getComputedStyle(el).visibility !== "visible") return false
     for (let node: Element | null = el; node; node = node.parentElement) {
       if (getComputedStyle(node).opacity === "0") return false
     }
     return true
   }
-  let overlays: Element[] | undefined
+  let overlays: Array<{ owner?: Element; box: DOMRectReadOnly }> | undefined
+  const collectOverlays = () => {
+    const layers: Array<{ owner?: Element; box: DOMRectReadOnly }> = []
+    for (const node of Array.from(document.querySelectorAll("*"))) {
+      if (getComputedStyle(node).pointerEvents === "none" && rendered(node)) {
+        layers.push({ owner: node, box: node.getBoundingClientRect() })
+      }
+      // Generated boxes have no DOM node. Fixed and positioned veils do not
+      // participate in elementFromPoint when their pointer events are off.
+      for (const pseudo of ["::before", "::after"]) {
+        const css = getComputedStyle(node, pseudo)
+        if (css.content === "none" || css.content === "normal" || css.pointerEvents !== "none" ||
+            css.display === "none" || css.visibility !== "visible" || css.opacity === "0" ||
+            !["absolute", "fixed"].includes(css.position)) continue
+        let anchor: Element | null = css.position === "absolute" ? node : null
+        while (anchor && getComputedStyle(anchor).position === "static") anchor = anchor.parentElement
+        const rect = anchor?.getBoundingClientRect()
+        const px = (value: string, fallback: number) => value.endsWith("px") ? parseFloat(value) : fallback
+        layers.push({ box: new DOMRect((rect?.left ?? 0) + px(css.left, 0), (rect?.top ?? 0) + px(css.top, 0),
+          px(css.width, innerWidth), px(css.height, innerHeight)) })
+      }
+    }
+    return layers
+  }
   const shown = (el: Element) => {
-    if (!rendered(el) || el.closest(inactive + "," + privateRegion) || getComputedStyle(el).pointerEvents === "none") return false
+    if (!rendered(el) || el.closest(inactive) || privateField(el) || getComputedStyle(el).pointerEvents === "none") return false
     const r = el.getBoundingClientRect()
     const left = Math.max(0, r.left), right = Math.min(innerWidth, r.right)
     const top = Math.max(0, r.top), bottom = Math.min(innerHeight, r.bottom)
@@ -72,11 +119,9 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
     }
     // Hit testing skips click-through loading veils. If a separate visible
     // box could obscure the point, do not guess at its stacking order.
-    overlays ??= Array.from(document.querySelectorAll("*")).filter(node =>
-      getComputedStyle(node).pointerEvents === "none" && rendered(node))
-    return !overlays.some(node => {
-      if (node.contains(el) || (el.contains(node) && fits(node))) return false
-      const box = node.getBoundingClientRect()
+    overlays ??= collectOverlays()
+    return !overlays.some(({ owner, box }) => {
+      if (owner && (owner.contains(el) || (el.contains(owner) && fits(owner)))) return false
       return box.left <= x && box.right > x && box.top <= y && box.bottom > y
     })
   }
@@ -88,38 +133,61 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
     ...(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement
       ? Array.from(el.labels ?? [], caption => displayText(caption)) : []),
   ].join(" ")
-  const challenge = /sign[\s_-]?in|log[\s_-]?in|oauth|\bsso\b|authenticat|authori[zs]|grant\s+access|allow\s+access|access (?:to )?your account|consent to|one[\s_-]?time|(?:verif(?:ication|y)|security|auth|confirm(?:ation)?|sms)[\s_-]?code|(?:enter|confirm|send|sent|received)\s+(?:the |a |your )?code|code\s+(?:we |was )?sent|captcha|pass(?:word|key|code)|two[\s_-]?factor|\b(?:[2m]fa|otp)\b|登录|登入|登陆|授权|授權|验证码|驗證碼|身份验证|验证身份|動態碼|动态码|安全码|口令|密码|密碼/i
-  const consent = /^(?:allow|approve|grant|同意并继续|允许|批准|验证|驗證)$|(?:continue|connect|join|sign[\s-]?up)\s+(?:with|via|using)\b|使用.+(?:继续|绑定|登录)/i
-  const identity = /user[\s_-]?name|user[\s_-]?id|identifier|otp|e[\s_-]?mail|phone|手机号|邮箱|用户名|用戶名|账号|帐号|帳號/i
+  // Normalize only the local risk check. Keep the original rendered label
+  // for matching an ordinary button, including punctuation and casing.
+  const words = (s: string) => s.normalize("NFKC").replace(/\p{Cf}/gu, "")
+    .replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[\p{Pd}_\s]+/gu, " ").trim().toLowerCase()
+  const challenge = (raw: string) => {
+    const text = words(raw)
+    const tight = text.replace(/ /g, "")
+    if (/登录|登入|登陆|登錄|授权|授權|验证码|驗證碼|身份验证|验证身份|安全验证|動態碼|动态码|安全码|口令|密码|密碼|扫码登录|二次认证|二步验证|認証コード|ログイン|サインイン|인증번호|로그인/.test(tight)) return true
+    if (/^(?:signin|login|authorize|authorise|authenticate|verification|otp|2fa|verify)$/.test(tight)) return true
+    if (/(?:verification|security|oneuse|onetime|confirm(?:ation)?|sms|auth(?:entication)?)code|onetime(?:password|passcode|pin)/.test(tight)) return true
+    if (/\b(?:sign ?in|log ?in|oauth2?|sso|authenticat\w*|authori[zs]\w*|captcha|pass(?:word|key|code)|two (?:factor|step)|[2m]fa|otp)\b/.test(text)) return true
+    if (/\b(?:verify (?:your )?(?:identity|account|code)|security token|one time (?:code|token)|(?:enter|confirm|send|sent|received) (?:the |a |your )?code|code (?:we |was )?sent)\b/.test(text)) return true
+    return /\b(?:(?:grant|allow|confirm|approve) (?:\w+ )?access|access (?:to )?your account|consent to|accept permissions|approve request)\b/.test(text)
+  }
+  const consent = (raw: string) => {
+    const text = words(raw)
+    return /^(?:allow|approve|grant|同意并继续|允许|批准|验证|驗證)$/.test(text.replace(/ /g, "")) ||
+      /\b(?:continue|connect|join|sign ?up) (?:with|via|using)\b|使用.+(?:继续|绑定|登录)/.test(text)
+  }
+  const identity = /\b(?:user ?name|user ?id|account(?: name| id)?|identifier|otp|e ?mail|phone(?: number)?)\b|手机号|邮箱|用户名|用戶名|账号|帐号|帳號/
   const authPath = /\/(?:oauth2?|authorize|login|sign[-_]?in|sso|captcha|verify|otp|consent)(?:\/|$)/i
+  // Named form controls shadow instance properties such as action and target.
+  const actionOf = (form: HTMLFormElement): string => Reflect.get(HTMLFormElement.prototype, "action", form)
   const needsUser = (node: Element) => {
     if (node.matches('input[type=password],input[type=email],[id*="captcha" i],[name*="captcha" i]')) return true
+    if (node.matches("a[href]")) return consent(displayText(node)) || consent(node.getAttribute("aria-label") ?? "")
     const attrs = hints(node)
-    if (challenge.test(attrs)) return true
-    if (node.matches("input,textarea,select") && (identity.test(attrs) ||
-        node instanceof HTMLInputElement && /^(numeric|tel)$/i.test(node.inputMode || node.type) &&
-          node.maxLength >= 1 && node.maxLength <= 8)) return true
-    if (node instanceof HTMLIFrameElement) return challenge.test(node.src) || node.src.includes("challenges.cloudflare.com")
-    if (node instanceof HTMLFormElement) return challenge.test(node.action) || authPath.test(new URL(node.action, location.href).pathname)
+    if (challenge(attrs)) return true
+    if (node.matches("input,textarea,select") && (
+      !node.matches("input[type=search]") && identity.test(words(attrs)) ||
+      node instanceof HTMLInputElement && /^(numeric|tel)$/i.test(node.inputMode || node.type) &&
+        node.maxLength >= 1 && node.maxLength <= 8)) return true
+    if (node instanceof HTMLIFrameElement) return challenge(node.src) || node.src.includes("challenges.cloudflare.com")
+    if (node instanceof HTMLFormElement) {
+      const action = actionOf(node)
+      return challenge(action) || authPath.test(new URL(action, location.href).pathname)
+    }
     // On button inputs only, the value attribute is the visible caption.
     // It is used locally for refusal and never returned to the model.
     const text = node.matches("input[type=button],input[type=submit]")
-      ? (node.getAttribute("value") ?? "").trim() : displayText(node)
-    if (consent.test(text) || consent.test(node.getAttribute("aria-label") ?? "")) return true
-    return !node.matches("a[href]") && challenge.test(text)
+      ? node.getAttribute("value") ?? "" : displayText(node)
+    return consent(text) || consent(node.getAttribute("aria-label") ?? "") || challenge(text)
   }
   const safe = () => {
     overlays = undefined
     if (document.hasFocus() || location.href !== url || window !== window.top || document.readyState !== "complete" ||
         document.designMode === "on" || !document.body || document.body.isContentEditable) return false
-    if (challenge.test(document.title) || authPath.test(location.pathname)) return false
+    if (challenge(document.title) || authPath.test(location.pathname)) return false
     const candidates = document.querySelectorAll(
       'input,select,textarea,form,iframe,button,a[href],[role=button],[role=link],[role=heading],h1,h2,h3,legend,' +
       '[id*="captcha" i],[name*="captcha" i],[role=dialog],dialog')
     if (Array.from(candidates).some(node => rendered(node) && needsUser(node))) return false
     // Plain or split prompts may have no semantic markup linking them to
     // their field. Ordinary navigation links are checked at the point of use.
-    return !challenge.test(displayText(document.body, false))
+    return !challenge(displayText(document.body, false))
   }
   if (!safe()) return { status: "manual" }
   if (op.name === "check") return { status: "ok" }
@@ -192,9 +260,12 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
       return to.origin === location.origin && !to.username && !to.password && /^https?:$/.test(to.protocol) && !authPath.test(to.pathname)
     } catch { return false }
   }
-  if (form && (!local(form.action) || form.target && form.target !== "_self" ||
-      form.querySelector("input[type=file],input[type=password]"))) return refuse
-  if (sensitive(el) || el.closest(privateRegion)) return refuse
+  if (form) {
+    const target: string = Reflect.get(HTMLFormElement.prototype, "target", form)
+    if (!local(actionOf(form)) || target && target !== "_self" ||
+        Element.prototype.querySelector.call(form, "input[type=file],input[type=password]")) return refuse
+  }
+  if (sensitive(el) || privateField(el)) return refuse
   if (op.name === "get_element_info") {
     return { status: "ok", tag: el.tagName.toLowerCase(), label: label(el) }
   }
@@ -202,7 +273,8 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
     const a = el.closest("a")
     const button = el.closest("button,input[type=button],input[type=submit],[role=button]")
     const control = a || button
-    if (!control || !shown(control) || sensitive(control) || challenge.test(label(control)) || consent.test(label(control)) ||
+    if (!control || !shown(control) || sensitive(control) || challenge(hints(control)) ||
+        challenge(displayText(control)) || challenge(label(control)) || consent(label(control)) ||
         el.matches("input:not([type=button]):not([type=submit])") ||
         control.matches(":disabled,[aria-disabled=true]") || control.querySelector(skipText) ||
         document.querySelector("base[target]:not([target=_self])") ||

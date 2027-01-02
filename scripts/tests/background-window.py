@@ -54,9 +54,16 @@ CHALLENGES = {
     "sso": '<a href="/continue">Continue with Microsoft</a>',
     "code": '<div>Enter the code sent to your phone</div><input name="code" placeholder="6 digits" maxlength="6">',
     "notice": '<form><div>授权此应用访问你的账号资料</div><input type="submit" value="继续"></form>',
+    "split-zh": '<label for="g">请输入验<span>证</span>码</label><input id="g">',
+    "split-en": '<p><span>Verific</span><span>ation code</span></p><input name="code">',
+    "wide": '<form><input type="submit" value="同意并 授&#8239;权"></form>',
+    "spans": '<form><button><span>登</span><span>录</span></button></form>',
+    "form-action": '<form method="post" action="/login"><input name="action" type="hidden"><button>Next</button></form>',
     "editable": '<script>document.designMode="on"</script>',
 }
 OBSCURED = {
+    "generated": '<style>body::after{content:"Processing";position:fixed;inset:0;pointer-events:none;'
+                 'background:white;z-index:99}</style>',
     "veil": '<div style="position:fixed;inset:0;z-index:100;pointer-events:none;background:white">Processing</div>',
     "nested-veil": '<script>document.querySelector("button").insertAdjacentHTML("beforeend",'
                    '\'<div style="position:fixed;inset:0;z-index:100;background:white">Processing</div>\')</script>',
@@ -88,7 +95,13 @@ class Site(BaseHTTPRequestHandler):
               <input id="hidden-note" type="text" hidden placeholder="HiddenField" value="hidden-data">
               <input id="cc-number" placeholder="Card" value="unshared-private-number">
               <select aria-label="Color"><option value="red">Red</option><option value="blue">Blue</option></select>
-              <button><span>Apply</span></button><output></output>
+              <form id="ordinary" action="/save" method="post"><input type="hidden" name="action" value="save">
+              <button id="apply"><span>Apply</span></button></form><output></output>
+              <h1>Design inspiration</h1><p>Blog index</p><p>One-time purchase</p>
+              <a href="/login" id="login-link" aria-label="Sign in">登录</a>
+              <button aria-haspopup="listbox" aria-controls="choices">private-popup</button>
+              <button aria-controls="choices"><span>private-linked</span></button>
+              <ul hidden role="listbox" id="choices"><li role="option" aria-selected="true">private-selected</li></ul>
               <div contenteditable="true">unshared-editor</div>
               <div role="textbox" id="draft"><span id="part">private-draft</span></div>
               <input type="password" hidden><input type="submit" hidden value="Sign in">
@@ -97,11 +110,14 @@ class Site(BaseHTTPRequestHandler):
               <details><summary>Closed</summary>private-collapse<div>private-details</div></details>
               <textarea hidden>unshared-note</textarea>
               <select aria-label="Safe"><option>unshared-choice</option></select>
-              <script>document.querySelector("button").onclick=()=>{{
+              <script>document.querySelector("#apply").onclick=event=>{{
+                event.preventDefault()
                 const out = document.querySelector("output")
                 out.id = "receipt"
                 out.textContent = "Receipt " + document.querySelector("#query").value + " " + document.querySelector("select").value
               }}</script>"""
+            if self.server.scenario == "cross-submit":
+                page = page.replace('action="/save"', 'action="https://other.invalid/submit"')
             page += CHALLENGES.get(self.server.scenario, OBSCURED.get(self.server.scenario, ""))
         self.reply("<!doctype html><meta charset=utf-8>" + page, "text/html")
 
@@ -286,8 +302,8 @@ def check_ui(ctx, worker, panel, url, site, scenario):
         site.tools = [TOOLS[0], ("type", {"selector": selector, "value": "x"})]
     if scenario in ("role", "role-child"):
         site.tools = [TOOLS[0], ("get_element_info", {"selector": "#draft" if scenario == "role" else "#part"})]
-    if scenario in OBSCURED:
-        site.tools = [TOOLS[0], ("click", {"selector": "button"})]
+    if scenario in OBSCURED or scenario == "cross-submit":
+        site.tools = [TOOLS[0], ("click", {"selector": "#apply"})]
     submit.evaluate("b=>b.click()")
     active = False
     front_changed = False
@@ -399,7 +415,8 @@ def check_ui(ctx, worker, panel, url, site, scenario):
                            ['"tabId"', '"element_id"', '"snapshot_id"', '"network_idle"'])
         for marker in ("HiddenField", "hidden-data", "unshared-private-number", "unshared-editor",
                        "unshared-choice", "unshared-note", "private-draft", "private-option", "private-list",
-                       "private-collapse", "private-details", "FLEET DISPATCH CRITERIA"):
+                       "private-collapse", "private-details", "private-popup", "private-linked", "private-selected",
+                       "FLEET DISPATCH CRITERIA"):
             assert marker not in json.dumps(request), marker
     assert not site.errors, site.errors
     if scenario in ("deny", "stop-pending"):
@@ -414,7 +431,7 @@ def check_ui(ctx, worker, panel, url, site, scenario):
             assert not site.requests and phase == "manual", (phase, len(site.requests))
             expect(target.locator("#query")).to_have_value("")
             expect(target.locator("output")).to_have_text("")
-        elif scenario in ("restricted", "hidden", "role", "role-child") or scenario in OBSCURED:
+        elif scenario in ("restricted", "hidden", "role", "role-child", "cross-submit") or scenario in OBSCURED:
             # Rejected form operations are terminal tool errors. No retry or success message.
             assert active and phase == "failed" and len(site.requests) == 2
             expect(panel.get_by_text("本轮未完成，窗口已保留。请查看对话中的原因。")).to_be_visible()
@@ -516,7 +533,7 @@ if __name__ == "__main__":
         raise SystemExit("Requires macOS sandbox-exec and an isolated Playwright Chromium build.")
     cases = ("success", "late-stop", "late-reconnect", "role", "role-child", "draft", "draft-edit", "draft-rejected",
              "switch", "reconnect", "moved", "restricted", "hidden", "deny", "stop-pending",
-             *CHALLENGES, *OBSCURED, "offered", "stop", "takeover", "adopt",
+             "cross-submit", *CHALLENGES, *OBSCURED, "offered", "stop", "takeover", "adopt",
              "challenge", "challenge-otp", "challenge-consent", "challenge-submit", "pinned", "navigate")
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("--app", type=Path, help="use an extracted CMspark.app for both the service and the extension")
