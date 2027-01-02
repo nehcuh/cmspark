@@ -321,3 +321,88 @@ test("Gemini preset, redirected aliases and 2.5 Lite use model-specific sampling
   await relay.complete({ messages, temperature: 0, reasoning_effort: "medium", max_tokens: 1024 })
   assert.deepEqual(calls.at(-1)!.body.generationConfig, { temperature: 0, maxOutputTokens: 1024 })
 })
+
+async function runWireTurn(base: string, protocol: LlmProtocol) {
+  await initDataDir()
+  const { chatCreate } = await import("../src/llm/adapter")
+  const { ThreadManager } = await import("../src/threads/thread-manager")
+  const { SkillEngine } = await import("../src/skills/skill-engine")
+  const threadManager = new ThreadManager()
+  const threadId = threadManager.create("terminal-" + protocol).id
+  const skillEngine = new SkillEngine()
+  skillEngine.bindThreadManager(threadManager)
+  const sent: any[] = [], called: string[] = []
+  await chatCreate({
+    threadId, threadManager, skillEngine, config: config(base, protocol), message: "inspect tabs", skillIds: [],
+    historyStore: { record: () => 0 } as any, sendToExtension: e => sent.push(e),
+    executeTool: async (_id, name) => { called.push(name); return { success: true, data: [] } },
+  })
+  return { called, sent, history: threadManager.getMessages(threadId) }
+}
+
+const toolDelta = { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "read_a", type: "function",
+  function: { name: "list_tabs", arguments: "{}" } }] } }] }
+const responseTool = { type: "function_call", call_id: "read_a", name: "list_tabs", arguments: "{}" }
+for (const [name, protocol, frames] of [
+  ["missing finish", "openai", [toolDelta]],
+  ["inconsistent finish", "openai", [toolDelta, { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }]],
+  ["partial block", "anthropic", [
+    { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "read_a", name: "list_tabs", input: {} } },
+    { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: "{}" } },
+  ]],
+  ["missing nested status", "openai-responses", [{ type: "response.incomplete", response: { output: [responseTool] } }]],
+  ["contradictory status", "openai-responses", [{ type: "response.incomplete", response: { status: "completed", output: [responseTool] } }]],
+  ["incomplete item", "openai-responses", [{ type: "response.completed", response: { status: "completed", output: [{ ...responseTool, status: "incomplete" }] } }]],
+] as const) test(protocol + " " + name + " never authorizes an assembled tool batch", async t => {
+  const { base, receipts } = await endpoint(t, (_, res, n) => {
+    if (n > 1) return sendJson(res, { error: { message: "unexpected retry" } }, 401)
+    sse(res, [...frames])
+  })
+  const result = await runWireTurn(base, protocol)
+  assert.deepEqual(result.called, [])
+  assert.equal(receipts.length, 1)
+  assert.equal(result.sent.some(e => e.type === "chat.error"), true)
+  assert.equal(result.history.some(m => m.role === "tool"), false)
+})
+
+test("a Chat gateway with explicit finish_reason still works without a DONE sentinel", async t => {
+  const { base, receipts } = await endpoint(t, (_, res, n) => sse(res, n === 1
+    ? [toolDelta, { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] }]
+    : [{ choices: [{ index: 0, delta: { content: "all done" }, finish_reason: "stop" }] }]))
+  const result = await runWireTurn(base, "openai")
+  assert.deepEqual(result.called, ["list_tabs"])
+  assert.equal(receipts.length, 2)
+})
+
+for (const protocol of ["openai", "openai-responses", "anthropic"] as const)
+  test(protocol + " never relays an echoed authentication header to logs or history", async t => {
+    const { getLogFilePath } = await import("../src/logger")
+    const fs = await import("node:fs")
+    const file = getLogFilePath()
+    const before = fs.existsSync(file) ? fs.statSync(file).size : 0
+    const { base } = await endpoint(t, (req, res) => sendJson(res, {
+      error: { message: "private-echo-" + (req.headers.authorization ?? req.headers["x-api-key"]) },
+    }, 401))
+    const result = await runWireTurn(base, protocol)
+    assert.deepEqual(result.called, [])
+    assert.ok(result.sent.some(e => e.type === "chat.error" && /API Key|401/.test(e.error)))
+    assert.doesNotMatch(JSON.stringify(result), /private-echo-|fixture-only/)
+    if (fs.existsSync(file)) assert.doesNotMatch(fs.readFileSync(file).subarray(before).toString(), /private-echo-|fixture-only/)
+    await assert.rejects(createProvider(config(base, protocol)).complete({ messages }), error =>
+      (error as any)?.status === 401 && !/private-echo-|fixture-only/.test(String(error) + JSON.stringify(error)))
+  })
+
+test("Gemini usage snapshots keep matching reads and retire stale cache denominators", async t => {
+  const { base } = await endpoint(t, (_, res, n) => sse(res, [
+    { usageMetadata: { promptTokenCount: 100, cachedContentTokenCount: 80, thoughtsTokenCount: 5 } },
+    { ...geminiReply, usageMetadata: { promptTokenCount: n === 1 ? 200 : 100, candidatesTokenCount: 1 } },
+  ]))
+  const provider = createProvider(config(base, "gemini"))
+  for (const cached of [undefined, 80]) {
+    const events = await collect(provider.streamChat({ messages }))
+    const usage = events.find(event => event.type === "usage")
+    assert.equal(usage?.cached_input_tokens, cached)
+    assert.equal(usage?.reasoning_tokens, 5)
+    assert.equal(usage?.completion_tokens, 6)
+  }
+})

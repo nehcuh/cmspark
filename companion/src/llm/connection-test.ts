@@ -1,3 +1,4 @@
+import { imageUnsupported } from "./providers/wire-error"
 /** WS and HTTP probes use the same wire format, auth, and endpoint checks as the selected model. */
 import { isLlmProtocol, protocolInfo } from "./protocol"
 import { createProvider } from "./provider"
@@ -129,10 +130,6 @@ export async function probeLlmConnection(input: LlmProbeInput): Promise<LlmProbe
 /** 1×1 PNG — probe only, never logged. */
 const PROBE_PNG_B64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-
-function imageUnsupported(error: string): boolean {
-  return /(?:image|vision|multimodal).{0,80}(?:not support|unsupported|does not support|only text)|(?:not support|unsupported).{0,80}(?:image|vision|multimodal)/i.test(error)
-}
 
 async function probeNative(input: LlmProbeInput, protocol: LlmProtocol, model: string, timeout: number, image: boolean) {
   const provider = createProvider({

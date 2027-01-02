@@ -1,3 +1,4 @@
+import { IncompleteToolBatch, wireEvents, wireResult } from "./wire-error"
 import type OpenAI from "openai"
 import type { Response, ResponseInput, ResponseReasoningItem, ResponseOutputMessage, ResponseFunctionToolCall, ResponseCreateParamsStreaming, ResponseCreateParamsNonStreaming } from "openai/resources/responses/responses"
 import type { CanonicalChatMessage, CanonicalStreamEvent, CompleteParams, CompleteUsage, CompleteResult, StreamChatParams } from "../provider"
@@ -84,10 +85,10 @@ export async function completeOpenAIResponses(client: OpenAI, model: string, eff
   }
   if (effort) Object.assign(body, { reasoning: { effort } })
   params.beforeSend?.()
-  const response = await client.responses.create(body, {
+  const response = await wireResult(client.responses.create(body, {
     signal: params.signal, fetchOptions: { redirect: "error" },
     ...(params.timeoutMs ? { timeout: params.timeoutMs } : {}),
-  })
+  }))
   const finish_reason = checkResponse(response)
   let content = "", reasoning = ""
   for (const item of response.output) {
@@ -117,14 +118,14 @@ export async function* streamOpenAIResponses(client: OpenAI, model: string, effo
   }
   // The installed SDK predates xhigh and max. The model catalog validates the wire value.
   if (effort) Object.assign(body, { reasoning: { effort } })
-  const stream = await client.responses.create(body, {
+  const stream = await wireResult(client.responses.create(body, {
     signal: params.signal,
     ...(params.rejectRedirects || params.promptCacheKey ? { fetchOptions: { redirect: "error" } } : {}),
-  })
+  }))
   const calls = new Map<number, { id: string; name: string; args: string }>()
   let response: Response | undefined
   let visibleText = ""
-  for await (const event of stream) {
+  for await (const event of wireEvents(stream)) {
     if (event.type === "response.output_text.delta" || event.type === "response.refusal.delta") {
       visibleText += event.delta
       yield { type: "token", text: event.delta }
@@ -139,12 +140,16 @@ export async function* streamOpenAIResponses(client: OpenAI, model: string, effo
       const call = calls.get(event.output_index)
       if (call) call.args += event.delta
     } else if (event.type === "response.completed" || event.type === "response.incomplete") {
+      if (event.response?.status !== (event.type === "response.completed" ? "completed" : "incomplete")) {
+        throw new IncompleteToolBatch()
+      }
       response = event.response
       break
     } else if (event.type === "error" || event.type === "response.failed") {
       throw new Error("Responses request failed")
     }
   }
+  if (!response && calls.size) throw new IncompleteToolBatch()
   if (!response) throw new Error("Responses stream closed before completion")
   if (response.usage) yield { type: "usage", ...responsesUsage(response.usage) }
   const finish = checkResponse(response)
@@ -167,6 +172,7 @@ export async function* streamOpenAIResponses(client: OpenAI, model: string, effo
   const batch: CanonicalStreamEvent[] = []
   for (const [position, item] of output.entries()) {
     if (item.type !== "function_call" && !(item.type === "tool_search_call" && search)) continue
+    if ("status" in item && item.status !== undefined && item.status !== "completed") throw new IncompleteToolBatch()
     const name = item.type === "function_call" ? item.name : SEARCH_MCP
     const args = item.type === "function_call" ? item.arguments : JSON.stringify(item.arguments)
     const call = calls.get(position)

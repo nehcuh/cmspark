@@ -1,3 +1,4 @@
+import { IncompleteToolBatch, wireEvents, wireResult } from "./wire-error"
 /**
  * OpenAI-compatible LlmProvider (SDK wrap).
  * Mirrors adapter.ts stream + complete patterns. Sends max_tokens only when a
@@ -62,7 +63,7 @@ export class OpenAIProvider implements LlmProvider {
       defaultHeaders: headers
         ? { ...headers, authorization: headers.authorization ?? null }
         : { "User-Agent": cleanCompanionUserAgent() },
-      ...(responses ? { logLevel: "off" as const } : {}),
+      logLevel: "off",
     })
   }
 
@@ -108,17 +109,17 @@ export class OpenAIProvider implements LlmProvider {
       createParams.tool_choice = "auto"
     }
 
-    const stream = await this.client.chat.completions.create(createParams, {
+    const stream = await wireResult(this.client.chat.completions.create(createParams, {
       signal: params.signal,
       ...(params.rejectRedirects || promptCacheKey || (spec?.provider === "Grok" && params.promptCacheKey) ? { fetchOptions: { redirect: "error" } } : {}),
       ...(spec?.provider === "Grok" && params.promptCacheKey ? { headers: { "x-grok-conv-id": params.promptCacheKey } } : {}),
-    })
+    }))
 
     let streamedReasoning = ""
     let finishReason: string | null | undefined
 
     try {
-      for await (const chunk of stream) {
+      for await (const chunk of wireEvents(stream)) {
         const choice = chunk.choices[0]
         const delta = choice?.delta as
           | (OpenAI.Chat.Completions.ChatCompletionChunk.Choice.Delta & {
@@ -149,6 +150,7 @@ export class OpenAIProvider implements LlmProvider {
         }
 
         if (delta?.tool_calls) {
+          if (finishReason != null) throw new IncompleteToolBatch()
           for (const tc of delta.tool_calls) {
             if (tc.index === undefined) continue
             const ev: CanonicalStreamEvent = {
@@ -163,6 +165,7 @@ export class OpenAIProvider implements LlmProvider {
         }
 
         if (choice?.finish_reason) {
+          if (finishReason && finishReason !== choice.finish_reason) throw new IncompleteToolBatch()
           finishReason = choice.finish_reason
         }
       }
@@ -230,16 +233,15 @@ export class OpenAIProvider implements LlmProvider {
     // The SDK's environment-controlled debug logger prints complete message bodies.
     // Recipient-bound calls carry private material and already emit application metadata.
     const client = params.rejectRedirects ? this.client.withOptions({ logLevel: "off" }) : this.client
-    const response = await client.chat.completions.create(createParams, {
+    const response = await wireResult(client.chat.completions.create(createParams, {
       signal: params.signal,
       // Per-request budget: otherwise the SDK's own 120s client timeout undercuts a longer caller deadline.
       ...(params.timeoutMs ? { timeout: params.timeoutMs } : {}),
       ...(params.rejectRedirects ? { fetchOptions: { redirect: "error" } } : {}),
-    })
+    }))
 
     if (!Array.isArray(response.choices)) {
-      const error = (response as unknown as { error?: unknown }).error
-      throw new Error(`Model endpoint returned an error: ${typeof error === "string" ? error : JSON.stringify(error ?? "missing choices")}`)
+      throw new Error("Model endpoint returned an error or missing choices")
     }
     const choice = response.choices[0]
     const content = choice?.message?.content?.trim() || ""

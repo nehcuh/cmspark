@@ -1,3 +1,4 @@
+import { IncompleteToolBatch, modelWireError } from "./wire-error"
 /**
  * Anthropic Messages LlmProvider — fetch + SSE (no @anthropic-ai/sdk).
  * Headers via headers.ts (L7 first-party deny, clean UA / claude_code_compat).
@@ -107,11 +108,7 @@ export class AnthropicProvider implements LlmProvider {
 
     if (!response.ok) {
       const errText = await safeReadText(response)
-      throw new AnthropicHttpError(
-        `Anthropic Messages HTTP ${response.status}: ${truncate(errText, 500)}`,
-        response.status,
-        errText,
-      )
+      throw modelWireError({ status: response.status, message: errText })
     }
 
     if (!response.body) {
@@ -168,27 +165,11 @@ export class AnthropicProvider implements LlmProvider {
 
     if (!response.ok) {
       const errText = await safeReadText(response)
-      throw new AnthropicHttpError(
-        `Anthropic Messages HTTP ${response.status}: ${truncate(errText, 500)}`,
-        response.status,
-        errText,
-      )
+      throw modelWireError({ status: response.status, message: errText })
     }
 
     const json = (await response.json()) as AnthropicMessageResponse
     return mapAnthropicCompleteResponse(json)
-  }
-}
-
-export class AnthropicHttpError extends Error {
-  readonly status: number
-  readonly body: string
-
-  constructor(message: string, status: number, body: string) {
-    super(message)
-    this.name = "AnthropicHttpError"
-    this.status = status
-    this.body = body
   }
 }
 
@@ -286,6 +267,7 @@ export async function* parseAnthropicSseStream(
         | undefined
       if (!block) return
       if (block.type === "tool_use") {
+        if (finishReason || toolIndexByBlock.has(index)) throw new IncompleteToolBatch()
         const toolIdx = nextToolIndex++
         toolIndexByBlock.set(index, toolIdx)
         if (!gateway) live.set(index, { type: "tool_slot", index: toolIdx })
@@ -361,7 +343,10 @@ export async function* parseAnthropicSseStream(
 
     if (type === "message_delta") {
       const delta = parsed.delta as { stop_reason?: string | null } | undefined
-      if (delta?.stop_reason) finishReason = delta.stop_reason
+      if (delta?.stop_reason) {
+        if (finishReason && finishReason !== delta.stop_reason) throw new IncompleteToolBatch()
+        finishReason = delta.stop_reason
+      }
       if (parsed.usage) usage = { ...usage, ...parsed.usage as AnthropicUsage }
       return
     }
@@ -375,8 +360,7 @@ export async function* parseAnthropicSseStream(
     if (type === "message_stop" || type === "error") {
       // done emitted after stream ends
       if (type === "error") {
-        const err = parsed.error as { message?: string } | undefined
-        throw new Error(err?.message || "Anthropic SSE error event")
+        throw new Error("Anthropic SSE error event")
       }
     }
   }
@@ -400,11 +384,6 @@ async function safeReadText(response: Response): Promise<string> {
   } catch {
     return ""
   }
-}
-
-function truncate(s: string, n: number): string {
-  if (s.length <= n) return s
-  return s.slice(0, n) + "…"
 }
 
 /** Test helper: encode SSE fixture string as a ReadableStream. */

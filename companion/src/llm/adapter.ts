@@ -1,3 +1,4 @@
+import { IncompleteToolBatch } from "./providers/wire-error"
 import { hasNoToolReply } from "../tool/delivery-outcome"
 import { beginWorkerEffect, requireWorkerEffectsResolved, workerEffectState, type ExternalCall } from "../orchestrator/worker-effects"
 import { readMcpWorkspaceObservation } from "../mcp/workspace-observation"
@@ -1916,6 +1917,12 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         completionTokens: finalUsage?.completion_tokens,
       })
       const generationLimit = reportedLimit && sentOutputTokens < outputMaxTokens ? "context_window" : reportedLimit
+      // Parseable arguments alone are never an authorization to dispatch.
+      // Preserve length recovery, but require an explicit tool stop for all other batches.
+      if (!generationLimit && toolCalls.some(tc => tc != null) &&
+          finishReason !== (config.protocol === "anthropic" ? "tool_use" : "tool_calls")) {
+        throw new IncompleteToolBatch()
+      }
       if (generationLimit && toolCalls.some((tc) => tc != null)) {
         // This batch is incomplete and has never run. Keep visible partial replies
         // and only retry an invisible batch if the next request is actually different.
@@ -3004,6 +3011,11 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         }
         sendToExtension({ type: "chat.error", thread_id: threadId,
           error: e instanceof ReasoningRecoveryError ? e.message : "重新请求模型时失败，本轮已停止。" })
+        runStats.terminal = "error"
+        return
+      }
+      if (e instanceof IncompleteToolBatch) {
+        sendToExtension({ type: "chat.error", thread_id: threadId, error: e.message, error_code: "INCOMPLETE_TOOL_BATCH" })
         runStats.terminal = "error"
         return
       }

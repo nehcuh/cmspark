@@ -1,3 +1,5 @@
+import { imageUnsupported } from "./wire-error"
+import { mergeChatUsage } from "../chat-usage"
 import { randomUUID } from "node:crypto"
 import type { LlmConfig } from "../../config"
 import { throwIfLlmEndpointBlocked } from "../../security"
@@ -94,15 +96,15 @@ export class GeminiProvider implements LlmProvider {
     const response = await fetch(url, { method: "POST", headers, body, redirect: "error", signal })
     if (!response.ok) {
       const { status } = response
-      let imageUnsupported = false
+      let unsupported = false
       if ([400, 415, 422].includes(status)) {
         const reader = response.body?.getReader()
         const first = await reader?.read().catch(() => undefined)
         const sample = new TextDecoder().decode(first?.value?.subarray(0, 4096))
-        imageUnsupported = /(?:image|vision|multimodal).{0,80}(?:not support|unsupported|only text)|(?:not support|unsupported).{0,80}(?:image|vision|multimodal)/i.test(sample)
+        unsupported = imageUnsupported(sample)
         await reader?.cancel().catch(() => {})
       } else await response.body?.cancel().catch(() => {})
-      throw new GeminiHttpError(status, imageUnsupported)
+      throw new GeminiHttpError(status, unsupported)
     }
     return response
   }
@@ -124,14 +126,21 @@ export class GeminiProvider implements LlmProvider {
     const parts: LiveGeminiPart[] = []
     const calls: Array<Extract<CanonicalStreamEvent, { type: "tool_call_delta" }>> = []
     const ids = new Set<string>()
-    let totals: UsageMetadata | undefined
+    let totals: CompleteUsage | undefined
+    let candidateTokens: number | undefined
     let finish: string | undefined
     for await (const { data } of readSse(response.body, params.signal)) {
       if (!data || data === "[DONE]") continue
       let chunk: GeminiChunk
       try { chunk = JSON.parse(data) } catch { throw new Error("Invalid Gemini SSE data") }
       const item = candidate(chunk)
-      if (chunk.usageMetadata) totals = { ...totals, ...chunk.usageMetadata }
+      if (chunk.usageMetadata) {
+        const next = usage(chunk.usageMetadata)
+        if (next.completion_tokens !== undefined) candidateTokens = next.completion_tokens - (next.reasoning_tokens ?? 0)
+        totals = mergeChatUsage(totals, next)
+        // Candidate and thought totals can arrive on separate frames.
+        if (candidateTokens !== undefined) totals.completion_tokens = candidateTokens + (totals.reasoning_tokens ?? 0)
+      }
       if (!item) continue
       if (finish) throw new Error("Gemini sent more content after completion")
       finish = item.finishReason
@@ -154,7 +163,7 @@ export class GeminiProvider implements LlmProvider {
       }
     }
     params.signal?.throwIfAborted()
-    if (totals) yield { type: "usage", ...usage(totals) }
+    if (totals) yield { type: "usage", ...totals }
     const reason = finishReason(finish)
     if (calls.length && reason === "stop") {
       // Do not dispatch a partial, blocked or aborted tool batch.
