@@ -93,7 +93,7 @@ export function observeAcceptanceResponses(wss: WebSocketServer, owned: () => { 
       if (readyFrame && frame.protocol_version === 1 && ["small", "standard", "large"].includes(frame.conversation_font_size) && ws.readyState === WebSocket.OPEN) ready = { ws, proof: candidateProof }
       else if (pongFrame && currentSocket() === ws) {
         try{recordNativePhaseResponse(args[0],nativePhases,nativeNavigation)}catch{/* Observation cannot replace original send behavior. */}
-        try{recordBootstrapObservation773(frame.id,{rows:bootstrapRows773,seen:bootstrapSeen773})}catch{/* Preserve original send, callback, return and throw. */}
+        try{recordBootstrapObservation773(frame.id,{rows:bootstrapRows773,seen:bootstrapSeen773},"desktop")}catch{/* Preserve original send, callback, return and throw. */}
         const receipt = acceptanceReceipt(frame.id)
         if (receipt) record(receipt)
       }

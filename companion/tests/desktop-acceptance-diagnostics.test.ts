@@ -328,6 +328,33 @@ test('773 bootstrap observations use actual producer bodies and HMAC-owned respo
   const good=open(owned);const producer=actualBootstrapProducer773(generated.source,fixture,frame=>good.emit(frame))
   producer.record(8,1,0);producer.host(true);producer.record(8,1,2,0,1);producer.record(8,1,2,5,0)
   assert.deepEqual(observer.bootstrapObservation773().rows,[[8,1,0,0,0,2],[8,1,2,0,0,1]])
+  // Invoke the actual generated navigation hook and recorder. Only an owned
+  // #480 pong can contribute its first decision. The MCP grammar is unchanged.
+  const hook = /static void obNavigation773\(HRESULT result,bool matched\) noexcept\{([^{}]+)\}/.exec(generated.source)
+  assert.ok(hook)
+  const body = hook[1].replace("static_cast<unsigned>(result)", "(result>>>0)")
+  const emitStart = (matched: boolean, result: number, obRecord773 = native.record) => {
+    vm.runInNewContext(body, { matched, result, obRecord773 })
+  }
+  emitStart(false, -2147467259); emitStart(true, 0)
+  assert.equal(cpuFrames.length,2)
+  const start=cpuFrames[1]
+  assert.equal(start.id,'D480A_BOOT_16_1_2_0_2147500037_0')
+  const mcpRows: number[][]=[]
+  const mcp={send(_raw: string){}}
+  observeNativePhaseResponses(mcp,new Set(),{},{rows:mcpRows,seen:new Set()})
+  mcp.send(JSON.stringify({type:'system.pong',id:start.id}))
+  mcp.send(JSON.stringify({type:'system.pong',id:goodFrame.id}))
+  assert.deepEqual(mcpRows,[[8,1,0,0,0,2]])
+  other.emit(start)
+  for(const id of [start.id.replace('_16_1_','_16_2_'),start.id.replace('_16_1_','_17_1_'),start.id.slice(0,-1)+'2',start.id+'_PRIVATE']){
+   good.emit({type:'system.ping',id})
+  }
+  assert.equal(observer.bootstrapObservation773().rows.length,2)
+  good.emit(start)
+  emitStart(true, 0, producer.record)
+  assert.equal(good.sent.at(-1).id, 'D480A_BOOT_16_1_2_0_0_1')
+  assert.deepEqual(observer.bootstrapObservation773().rows.slice(2),[[16,1,2,0,2147500037,0]])
   producer.clock(1251);producer.record(9,1,0);producer.record(9,1,1,0x80004005)
   const first=observer.bootstrapObservation773();assert.deepEqual(first.rows.slice(-2),[[9,1,0,1,0,2],[9,1,1,1,0x80004005,2]])
   assert.equal(first.clock,'native-first-hook-250ms');assert.equal(first.processInstanceAttributed,false)

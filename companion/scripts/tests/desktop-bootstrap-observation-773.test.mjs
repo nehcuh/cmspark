@@ -16,6 +16,12 @@ test('773 actual inheritance producer source keeps every original byte and opera
   const result=desktopBootstrapObservationFixture773(base.source);assert.equal(result.inverse,base.source);assert.equal(result.sites.length,30)
   assert.equal(result.source.includes('obApi773(29,[&](){return web->Navigate(document_url);})'),true)
   assert.equal(result.source.includes('obApi773(9,[&](){return host->get_CoreWebView2(&web);})'),true)
+  const gate='bool allow=uri&&std::wstring(uri)==document_url;CoTaskMemFree(uri);'
+  assert.equal(result.source.split(gate+'const HRESULT cancelHr773=args->put_Cancel(!allow);D480Acceptance::obNavigation773(cancelHr773,allow);if(allow){retire_local();').length,2)
+  assert.equal(result.source.split('args->put_Cancel(!allow)').length,2)
+  for(const changed of [base.source.replace(gate,''),base.source+gate+'args->put_Cancel(!allow);']){
+   assert.throws(()=>desktopBootstrapObservationFixture773(changed),/BOOT773_/)
+  }
   assert.equal(result.source.includes('if(FAILED(code)||!host){ExitProcess(52);return E_FAIL;}'),true)
   assert.equal(result.source.includes('obMeasure773(3,[&](){return inheritedChecker(receiver,L"--sentinel");})'),true)
   assert.equal(result.source.includes('obMeasure773(4,[&](){return inheritedChecker(receiver,L"--descendant");})'),true)
@@ -90,6 +96,7 @@ test('825 actual MCP producer reuses only WebView 773 sites and restores every s
   assert.equal(result.source.split('D476Acceptance::obCallback773(6,hr,env!=nullptr);').length,2)
   assert.equal(result.source.split('D476Acceptance::obCallback773(8,code,host!=nullptr);').length,2)
   assert.equal(result.source.split('D476Acceptance::ObScope773 resourceScope773(30);').length,2)
+  assert.equal(result.source.includes('obNavigation773'),false)
   assert.ok(result.source.includes('D476Acceptance::obApi773(29,[&](){return web->Navigate(document_url);})'))
   assert.ok(result.source.includes('D476Acceptance::obApi773(24,[&](){return web->add_NavigationCompleted('))
   assert.ok(result.source.includes('phase=L"ready";ready=true;DESKTOP_TEST_NOTE(ready_accepted)D476Acceptance::obBind773(*this);'))
