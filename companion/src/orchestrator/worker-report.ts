@@ -38,7 +38,7 @@ export function workerReportMatches(tm: ThreadManager, worker: Worker, result: C
     result.source.message_id === read.source?.id && result.source.fingerprint === read.fingerprint
 }
 
-export function sourceIsCurrent(tm: ThreadManager, result: CooperationResult, worker = tm.get(result.source.thread_id)) {
+export function sourceIsCurrent(tm: ThreadManager, result: CooperationResult, worker: Worker | undefined = tm.get(result.source.thread_id)) {
   if (!worker) return result.source.verified_on_delete === true && !!result.source.fingerprint
   if (workerEffectState(worker) !== "clear" || worker.last_run_execution_id && worker.last_run_execution_id !== worker.last_run_settled_execution_id) return false
   const prefix = `${worker.last_run_ended_at ?? "not_started"}:${worker.last_run_terminal ?? "normal"}:${!!worker.paused}:`

@@ -446,7 +446,7 @@ export function CodingAgentPanel({
       flash("请先选择对话")
       return
     }
-    let extra = pickerId ? { id: pickerId } : {}
+    let extra: { id?: string; initial_path?: string; request_id?: string } = pickerId ? { id: pickerId } : {}
     if (hint) {
       const view = hintViewRef.current
       if (!view || view.threadId !== threadId || view.revision !== currentSelectionRef.current.revision ||

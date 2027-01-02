@@ -116,7 +116,7 @@ test("#533 real adapter late failure follows a refused busy reset without retiri
   assert.equal(failure.data.error_code,"WAIT_PROBE_FAILED")
   const client=new OpenAI({baseURL:"http://127.0.0.1:9",apiKey:"owned-test-no-network"}),proto=Object.getPrototypeOf(client.chat.completions),previous=proto.create
   const script=[{name:"run_progress_propose",args:{items:[{text:"Wait for the owned fixture"}]}},{name:"wait_for",args:{tabId:7,selector:"#late533"}}]
-  proto.create=async()=>{const step=script.shift();return(async function*(){yield{choices:[{delta:step?{tool_calls:[{index:0,id:`owned-${step.name}`,type:"function",function:{name:step.name,arguments:JSON.stringify(step.args)}}]}:{content:"owned done"}}]};yield{choices:[{delta:{}}],usage:{prompt_tokens:1,completion_tokens:1,total_tokens:2}}})()}
+  proto.create=async()=>{const step=script.shift();return(async function*(){yield{choices:[{delta:step?{tool_calls:[{index:0,id:`owned-${step.name}`,type:"function",function:{name:step.name,arguments:JSON.stringify(step.args)}}]}:{content:"owned done"}}]};yield{choices:[{delta:{},finish_reason:step?"tool_calls":"stop"}],usage:{prompt_tokens:1,completion_tokens:1,total_tokens:2}}})()}
   let begin!:()=>void,finish!:()=>void
   const started=new Promise<void>(r=>{begin=r}),gate=new Promise<void>(r=>{finish=r})
   const controller=installKickAbortController(f.thread.id);assert.ok(controller)
