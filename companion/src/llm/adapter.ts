@@ -3019,6 +3019,10 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         throw e
       }
 
+      // A retired background permission cannot recover through another LLM
+      // request. The router reports the loss once for the owning generation.
+      taskWindow?.assertCurrent()
+
       if ((recoveringReasoning || e instanceof ReasoningRecoveryError) && !savedAssistantId) {
         // A transport failure during the second stream must not restart the original step.
         const incomplete = toolCalls.some(call => call != null)

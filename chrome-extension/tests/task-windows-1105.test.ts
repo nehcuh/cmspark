@@ -17,17 +17,21 @@ function harness(t: TestContext) {
   }]))
   const event = (k: string, ...args: any[]) => handlers.get(k)!(...args)
   const sent: any[] = [], notices: any[] = [], creations: any[] = [], focus: any[] = [], actions: any[] = []
+  const revocations: any[] = []
   const sw = new TaskWindows()
   const tab = { id: 27, windowId: 91, active: true, pinned: false, url, status: "complete", incognito: false }
   const win = { id: 91, focused: false, type: "normal", tabs: [tab], incognito: false }
   const state = {
     active: true, supported: true, doc: "doc-1", manual: false, duplicate: false, senderId: "extension",
-    atAction: () => {}, beforeCreate: () => {}, beforeLookup: () => {},
+    atAction: () => {}, afterPermission: () => {}, beforeCreate: () => {}, beforeLookup: () => {},
   }
   Object.defineProperty(globalThis, "chrome", { configurable: true, value: {
     extension: { inIncognitoContext: false },
     runtime: { id: "extension", sendMessage: async (m: any) => { notices.push(m) } },
-    tabs: hooks(["onActivated", "onRemoved", "onDetached", "onReplaced", "onAttached", "onCreated", "onUpdated"]),
+    tabs: {
+      ...hooks(["onActivated", "onRemoved", "onDetached", "onReplaced", "onAttached", "onCreated", "onUpdated"]),
+      sendMessage: async (id: number, m: any, opts: any) => { revocations.push({ id, ...m, ...opts }) },
+    },
     windows: {
       ...hooks(["onFocusChanged"]),
       async create(opts: object) { creations.push(opts); state.beforeCreate(); return win },
@@ -50,7 +54,10 @@ function harness(t: TestContext) {
         assert.equal(await sw.beforeAction(grant, { ...sender, url: "https://other.test" }), false)
         if (await sw.beforeAction(grant, sender)) {
           assert.equal(await sw.beforeAction(grant, sender), false)
-          actions.push(action)
+          state.afterPermission()
+          const revoked = revocations.some(r => r.type === "task.window.revoke" && r.id === tab.id &&
+            r.grant === grant && r.documentId === sender.documentId)
+          if (!revoked) actions.push(action)
         } else state.manual = true
       }
       const row = { result: { status: state.manual ? "manual" : "ok" }, frameId: 0, documentId: state.doc }
@@ -83,7 +90,7 @@ function harness(t: TestContext) {
     assert.equal(admission.ok, true)
     return admission.status!.id
   }
-  return { sw, peer, win, tab, queue, sent, notices, creations, actions, focus, state, event, run, open, click, begin, frame }
+  return { revocations, sw, peer, win, tab, queue, sent, notices, creations, actions, focus, state, event, run, open, click, begin, frame }
 }
 
 test("the one-use task requires an ordinary paired panel and never forwards page context or a UI nonce", t => {
@@ -137,6 +144,7 @@ test("only the scoped page can redeem one action, and only explicit reveal may f
   assert.equal(await f.sw.reveal(threadId, "foreign"), false)
   assert.ok(await f.sw.reveal(threadId, id))
   assert.deepEqual(f.focus, [[91, { focused: true }]])
+  assert.deepEqual(f.revocations, [], "completed grants must be forgotten")
   assert.equal(f.sent.at(-1).type, "chat.abort")
   assert.equal((await f.run(f.click())).success, false)
   assert.equal(f.actions.length, 1)
@@ -169,6 +177,27 @@ test("model requests cannot redirect a window, broaden a command, inject script 
   assert.equal(f.sent.length, 1)
   assert.equal(f.focus.length, 0)
 })
+
+for (const loss of ["stop", "focus", "detach", "disconnect"]) {
+  test("a granted action still in transit is revoked in the original document on " + loss, async t => {
+    const f = harness(t), id = f.begin()
+    assert.ok((await f.open()).success)
+    f.state.afterPermission = () => {
+      if (loss === "stop") f.sw.stop(threadId, id)
+      if (loss === "focus") f.event("onFocusChanged", f.win.id)
+      if (loss === "detach") f.event("onDetached", f.tab.id)
+      if (loss === "disconnect") f.sw.disconnect()
+    }
+    assert.equal((await f.run(f.click())).success, false)
+    assert.deepEqual(f.actions, [])
+    assert.equal(f.revocations.length, 1)
+    const grant = f.revocations[0].grant
+    assert.ok(grant)
+    assert.ok(!JSON.stringify(f.notices).includes(grant))
+    assert.deepEqual(f.revocations[0], { id: 27, type: "task.window.revoke", grant, documentId: "doc-1" })
+    assert.deepEqual(f.focus, [])
+  })
+}
 
 for (const loss of ["stopped", "adopted", "other tab", "detached", "pinned", "new window", "navigation",
   "replaced", "login", "lost socket", "different document", "wrong sender", "duplicate injection", "disconnect"]) {

@@ -246,3 +246,43 @@ test("fork and reload preserve only the prohibition on replay, including the ass
     assert.deepEqual(fresh.getMessages(again.thread.id), again.messages)
   }
 })
+
+test("policy revoked during streaming ends once without a transport retry or a configuration warning", async t => {
+  const { initDataDir, getConfig, saveConfig } = await import("../src/config")
+  await initDataDir()
+  const llm = { ...getConfig().llm, protocol: "openai" as const, api_key: "local-fixture",
+    base_url: "http://127.0.0.1:9/v1", model_name: "fixture", context_window: 128000 }
+  saveConfig({ llm }, { llmKey: true })
+  const { ThreadManager } = await import("../src/threads/thread-manager")
+  const { handleMessage } = await import("../src/message-router")
+  const { SkillEngine } = await import("../src/skills/skill-engine")
+  const threadManager = new ThreadManager()
+  const id = threadManager.create("ordinary").id
+  const skillEngine = new SkillEngine()
+  skillEngine.bindThreadManager(threadManager)
+  const services = { threadManager, skillEngine, historyStore: { record: () => 0 } } as any
+  const f = fixture()
+  const tools: string[] = []
+  const session = { ...f.session, panelId: "panel", executeTool: async (_id: string, name: string) => {
+    tools.push(name)
+    return created()
+  } }
+  let requests = 0
+  t.mock.method(globalThis, "fetch", async (_input: unknown, init: RequestInit) => {
+    if (!JSON.parse(String(init.body)).stream) return Response.json({ choices: [{ message: { content: "title" } }] })
+    requests++
+    await handleMessage({ type: "thread.execution_policy.set", thread_id: id, user_gesture: true,
+      policy: "plan_readonly" }, services, session)
+    const chunk = { choices: [{ index: 0, delta: { content: "late response" }, finish_reason: "stop" }] }
+    return new Response("data: " + JSON.stringify(chunk) + "\n\ndata: [DONE]\n\n", {
+      headers: { "Content-Type": "text/event-stream" },
+    })
+  })
+  await handleMessage(request(id), services, session)
+  assert.equal(threadManager.get(id)?.execution_policy, "plan_readonly")
+  assert.deepEqual(tools, ["create_tab"])
+  assert.equal(requests, 1)
+  assert.deepEqual(f.sent.filter(m => m.type === "chat.error").map(m => m.error), [TASK_WINDOW_ERROR])
+  assert.deepEqual(f.sent.filter(m => m.type === "task.window.finished").map(m => m.completed), [false])
+  assert.ok(!JSON.stringify(f.sent).includes("late response"))
+})

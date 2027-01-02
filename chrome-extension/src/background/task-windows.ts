@@ -1,5 +1,4 @@
 import { taskTabOwner } from "./task-tabs"
-import { pageReadSnapshot } from "./page-read-snapshot"
 import { readPageText } from "./page-read-tools"
 import { pageSanitizer } from "./page-sanitizer"
 import { taskDocument, type TaskAction } from "./task-window-document"
@@ -13,6 +12,7 @@ type Task = {
   id: string; thread: string; nonce: string; url: string; phase: Phase; message: string
   current: () => boolean; send: (frame: object) => boolean; until: number; timer?: ReturnType<typeof setTimeout>
   execution?: string; win?: number; tab?: number; document?: string; grant?: string
+  delivery?: { grant: string; tab: number; document: string }
   focus?: Set<number>; calls: Set<string>
 }
 const live = (t: Task) => t.phase === "waiting" || t.phase === "running"
@@ -91,6 +91,14 @@ export class TaskWindows {
     t.phase = phase
     t.message = message
     t.grant = undefined
+    const delivery = t.delivery
+    t.delivery = undefined
+    if (delivery) {
+      // A move can already have cleared t.tab. Address the original document
+      // only. Never publish the grant to another frame or the side panel.
+      void chrome.tabs.sendMessage(delivery.tab, { type: "task.window.revoke", grant: delivery.grant },
+        { documentId: delivery.document }).catch(() => {})
+    }
     t.focus = undefined
     t.document = t.execution = undefined
     t.calls.clear()
@@ -176,7 +184,9 @@ export class TaskWindows {
       t.grant = undefined
       try {
         await this.owned(t)
-        return this.ready(t) && t.document === sender.documentId
+        if (!this.ready(t) || !t.tab || t.document !== sender.documentId) return false
+        t.delivery = { grant, tab: t.tab, document: sender.documentId }
+        return true
       } catch { return false }
     }
     return false
@@ -282,30 +292,30 @@ export class TaskWindows {
       return rows[0].result
     }
     if (name === "get_page_text") {
+      let controls: Array<{ tag: string; text: string }> = []
       const result = await readPageText(tabId, {
         tab: () => this.owned(t), sanitizer: pageSanitizer,
         evaluate: async (_id, _expression, request, channel) => {
+          if (request.kind !== "text") throw Error()
           await this.check(t)
           channel("isolated")
-          if (request.kind !== "text") throw Error()
-          const rows = await chrome.scripting.executeScript({
-            target, world: "ISOLATED", func: pageReadSnapshot, args: [{ ...request, omitFields: true }],
+          // The same isolated check supplies the body and controls. A
+          // challenge cannot appear between checking and extracting text.
+          const snapshot = verify(await chrome.scripting.executeScript({
+            target, world: "ISOLATED", func: taskDocument, args: [t.url, { name: "controls" }],
+          }))
+          if (snapshot?.status !== "ok" || typeof snapshot.content !== "string" ||
+              !Array.isArray(snapshot.controls) || snapshot.url !== t.url) {
+            this.end(t, "manual", manual)
+            throw Error()
+          }
+          controls = snapshot.controls.flatMap(({ tag, text }: { tag: string; text: string }) => {
+            const safe = pageSanitizer.sanitizeText(text)
+            return safe.threatsRemoved.length || safe.sanitized !== text ? [] : [{ tag, text }]
           })
-          return { result: { value: verify(rows) } }
+          return { result: { value: { content: snapshot.content, url: snapshot.url } } }
         },
         outerHtml: async () => { throw Error() },
-      })
-      await this.check(t)
-      const inventory = verify(await chrome.scripting.executeScript({
-        target, world: "ISOLATED", func: taskDocument, args: [t.url, { name: "controls" }],
-      }))
-      if (inventory?.status !== "ok" || !Array.isArray(inventory.controls)) {
-        this.end(t, "manual", manual)
-        return failure()
-      }
-      const controls = inventory.controls.flatMap(({ tag, text }: { tag: string; text: string }) => {
-        const safe = pageSanitizer.sanitizeText(text)
-        return safe.threatsRemoved.length || safe.sanitized !== text ? [] : [{ tag, text }]
       })
       await this.check(t)
       return { ...result, data: { ...result.data, controls } }
@@ -318,7 +328,7 @@ export class TaskWindows {
       let result
       try {
         result = verify(await chrome.scripting.executeScript({ target, world: "ISOLATED", func: taskDocument, args: [t.url, op, grant] }))
-      } finally { t.grant = undefined }
+      } finally { t.grant = undefined; t.delivery = undefined }
       if (result?.status === "manual") this.end(t, "manual", manual)
       await this.check(t)
       if (result?.status === "ok") {

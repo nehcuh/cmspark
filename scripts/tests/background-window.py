@@ -47,8 +47,19 @@ CHALLENGES = {
                  '<p>Allow application access to your account?</p><button type="submit">Allow</button></form>',
     "consent": '<h1>网站授权</h1><p>授权此应用访问你的账号资料</p><button>同意并授权</button>',
     "aria": '<span id="otp">Security code</span><input aria-labelledby="otp">',
+    "submit": '<form method="post"><input type="submit" value="同意并授权"></form>',
+    "button": '<form><input name="phone" type="text"><input type="button" value="Sign in"></form>',
+    "nearby": '<div>Verification code</div><form><input id="code" maxlength="6"><button>Next</button></form>',
+    "split": '<div><span>Verification</span> <strong>code</strong></div><input id="code">',
+    "sso": '<a href="/continue">Continue with Microsoft</a>',
+    "code": '<div>Enter the code sent to your phone</div><input name="code" placeholder="6 digits" maxlength="6">',
+    "notice": '<form><div>授权此应用访问你的账号资料</div><input type="submit" value="继续"></form>',
+    "editable": '<script>document.designMode="on"</script>',
 }
 OBSCURED = {
+    "veil": '<div style="position:fixed;inset:0;z-index:100;pointer-events:none;background:white">Processing</div>',
+    "nested-veil": '<script>document.querySelector("button").insertAdjacentHTML("beforeend",'
+                   '\'<div style="position:fixed;inset:0;z-index:100;background:white">Processing</div>\')</script>',
     "offscreen": '<style>button{position:fixed;left:2500px;top:50px}</style>',
     "clipped": '<script>const btn=document.querySelector("button"),box=document.createElement("div");'
                'box.style.cssText="height:0;overflow:hidden";btn.before(box);box.append(btn)</script>',
@@ -74,11 +85,16 @@ class Site(BaseHTTPRequestHandler):
             page = f"<title>{VISIBLE}</title><textarea id='query'>{VISIBLE}</textarea>"
         else:
             page = f"""<title>Test</title><p>{BEHIND}</p><input id="query" placeholder="Search">
-              <input type="text" hidden placeholder="HiddenField" value="hidden-data">
+              <input id="hidden-note" type="text" hidden placeholder="HiddenField" value="hidden-data">
               <input id="cc-number" placeholder="Card" value="unshared-private-number">
               <select aria-label="Color"><option value="red">Red</option><option value="blue">Blue</option></select>
               <button><span>Apply</span></button><output></output>
               <div contenteditable="true">unshared-editor</div>
+              <div role="textbox" id="draft"><span id="part">private-draft</span></div>
+              <input type="password" hidden><input type="submit" hidden value="Sign in">
+              <span role="combobox" id="choice">private-option</span>
+              <div role="listbox"><div role="option" aria-selected="true">private-list</div></div>
+              <details><summary>Closed</summary>private-collapse<div>private-details</div></details>
               <textarea hidden>unshared-note</textarea>
               <select aria-label="Safe"><option>unshared-choice</option></select>
               <script>document.querySelector("button").onclick=()=>{{
@@ -97,7 +113,7 @@ class Site(BaseHTTPRequestHandler):
             return
         n = len(self.server.requests)
         self.server.requests.append(payload)
-        if n == 3 and self.server.scenario in {"stop", "takeover", "adopt", "challenge", "challenge-otp", "challenge-consent", "pinned", "navigate", "switch", "reconnect", "moved"}:
+        if n == 3 and self.server.scenario in {"late-stop", "late-reconnect", "stop", "takeover", "adopt", "challenge", "challenge-otp", "challenge-consent", "challenge-submit", "pinned", "navigate", "switch", "reconnect", "moved"}:
             self.server.blocked.set()
             if not self.server.release.wait(8):
                 self.server.errors.append("timed out awaiting intervention")
@@ -200,6 +216,27 @@ def delayed_reply(panel, composer, field, submit, url, site, scenario):
     print(f"PASS {scenario}: delayed delivery, A and B drafts independent", flush=True)
 
 
+def delay_action_receipt(worker, task):
+    # In our private fixture only, hold a valid reply in the owned ISOLATED
+    # document. The worker and its original permission decision run normally.
+    worker.evaluate("""async url=>{
+        const tab=(await chrome.tabs.query({})).find(t=>t.url===url)
+        await chrome.scripting.executeScript({target:{tabId:tab.id},world:'ISOLATED',func:()=>{
+            const send=chrome.runtime.sendMessage.bind(chrome.runtime)
+            chrome.runtime.sendMessage=async (msg,...args)=>{
+                const allowed=await send(msg,...args)
+                if(msg.type==='task.window.before_action' && allowed===true){
+                    const root=document.documentElement
+                    root.setAttribute('data-awaiting-write','yes')
+                    await new Promise(resolve=>document.addEventListener('deliver',resolve,{once:true}))
+                    root.setAttribute('data-delivered','yes')
+                }
+                return allowed
+            }
+        }})
+    }""", task.url)
+
+
 def check_ui(ctx, worker, panel, url, site, scenario):
     panel.wait_for_function("()=>seen.some(f=>f[0]==='thread.list')")
     composer = panel.get_by_role("textbox", name="消息内容", exact=True)
@@ -245,8 +282,10 @@ def check_ui(ctx, worker, panel, url, site, scenario):
             ("create_tab", {"url": url + "/user", "active": True}),
         ]
     if scenario in ("restricted", "hidden"):
-        selector = "#cc-number" if scenario == "restricted" else "[hidden]"
+        selector = "#cc-number" if scenario == "restricted" else "#hidden-note"
         site.tools = [TOOLS[0], ("type", {"selector": selector, "value": "x"})]
+    if scenario in ("role", "role-child"):
+        site.tools = [TOOLS[0], ("get_element_info", {"selector": "#draft" if scenario == "role" else "#part"})]
     if scenario in OBSCURED:
         site.tools = [TOOLS[0], ("click", {"selector": "button"})]
     submit.evaluate("b=>b.click()")
@@ -280,6 +319,10 @@ def check_ui(ctx, worker, panel, url, site, scenario):
             assert not task.evaluate("()=>document.hasFocus()")
             expect(panel.get_by_role("region", name="当前网页上下文")).to_have_count(0)
             assert VISIBLE not in panel.locator("body").inner_text()
+            if scenario.startswith("late-"):
+                delay_action_receipt(worker, task)
+                site.release.set()
+                continue
             if scenario == "stop":
                 panel.locator(".cm-task-window-status").get_by_role("button", name="停止").evaluate("b=>b.click()")
             elif scenario == "takeover":
@@ -316,13 +359,27 @@ def check_ui(ctx, worker, panel, url, site, scenario):
             if not scenario.startswith("challenge") and scenario != "switch":
                 panel.wait_for_function("()=>seen.some(f=>f[0]==='task.window.status' && ['stopped','manual'].includes(f[1]))")
             site.release.set()
+        if scenario.startswith("late-") and site.release.is_set() and task.locator("html[data-awaiting-write]").count():
+            if scenario == "late-stop":
+                panel.locator(".cm-task-window-status").get_by_role("button", name="停止").evaluate("b=>b.click()")
+            else:
+                assert panel.evaluate("()=>chrome.runtime.sendMessage({type:'ws.forceReconnect'})").get("ok")
+            panel.wait_for_function("()=>seen.some(f=>f[0]==='task.window.status' && f[1]==='stopped')")
+            # Deliberately deliver the stale success receipt after the stop.
+            task.wait_for_timeout(200)
+            task.evaluate("()=>document.dispatchEvent(new Event('deliver'))")
+            task.wait_for_function("()=>document.documentElement.hasAttribute('data-delivered')")
+            task.wait_for_timeout(200)
+            expect(task.locator("#query")).to_have_value("")
+            break
         if panel.evaluate("()=>seen.some(f=>f[0]==='task.window.status' && !['waiting','running'].includes(f[1]))"):
+            assert not scenario.startswith("late-"), "the fixture must first pause a valid action receipt"
             break
         panel.wait_for_timeout(55)
     else:
         raise AssertionError("task did not terminate")
     panel.wait_for_function("()=>seen.some(f=>f[0]==='task.window.status' && !['waiting','running'].includes(f[1]))")
-    if scenario == "reconnect":
+    if scenario in ("reconnect", "late-reconnect"):
         panel.wait_for_function("async()=> (await chrome.runtime.sendMessage({type:'getStatus'})).connectionState==='connected'")
         # Allow the delayed model response to reach the old server path.
         panel.wait_for_timeout(500)
@@ -340,9 +397,10 @@ def check_ui(ctx, worker, panel, url, site, scenario):
             assert not {"tabId", "snapshot_id", "element_id", "network_idle"}.intersection(props)
             assert not any(key in json.dumps(tool["function"]["parameters"]) for key in
                            ['"tabId"', '"element_id"', '"snapshot_id"', '"network_idle"'])
-        assert not any(x in json.dumps(request) for x in
-                       ["HiddenField", "hidden-data", "unshared-private-number", "unshared-editor",
-                        "unshared-choice", "unshared-note", "FLEET DISPATCH CRITERIA"])
+        for marker in ("HiddenField", "hidden-data", "unshared-private-number", "unshared-editor",
+                       "unshared-choice", "unshared-note", "private-draft", "private-option", "private-list",
+                       "private-collapse", "private-details", "FLEET DISPATCH CRITERIA"):
+            assert marker not in json.dumps(request), marker
     assert not site.errors, site.errors
     if scenario in ("deny", "stop-pending"):
         assert not site.requests and len(windows) == 1
@@ -356,12 +414,12 @@ def check_ui(ctx, worker, panel, url, site, scenario):
             assert not site.requests and phase == "manual", (phase, len(site.requests))
             expect(target.locator("#query")).to_have_value("")
             expect(target.locator("output")).to_have_text("")
-        elif scenario in ("restricted", "hidden") or scenario in OBSCURED:
-            # Rejected form writes are terminal tool errors. No retry or success message.
+        elif scenario in ("restricted", "hidden", "role", "role-child") or scenario in OBSCURED:
+            # Rejected form operations are terminal tool errors. No retry or success message.
             assert active and phase == "failed" and len(site.requests) == 2
             expect(panel.get_by_text("本轮未完成，窗口已保留。请查看对话中的原因。")).to_be_visible()
             expect(target.locator("#cc-number")).to_have_value("unshared-private-number")
-            expect(target.locator("input[hidden]")).to_have_value("hidden-data")
+            expect(target.locator("#hidden-note")).to_have_value("hidden-data")
             expect(target.locator("output")).to_have_text("")
         elif scenario in ("success", "offered", "switch"):
             assert phase == "finished" and active
@@ -456,9 +514,10 @@ def run(scenario, resources):
 if __name__ == "__main__":
     if sys.platform != "darwin":
         raise SystemExit("Requires macOS sandbox-exec and an isolated Playwright Chromium build.")
-    cases = ("success", "draft", "draft-edit", "draft-rejected", "switch", "reconnect", "moved", "restricted", "hidden", "deny", "stop-pending",
+    cases = ("success", "late-stop", "late-reconnect", "role", "role-child", "draft", "draft-edit", "draft-rejected",
+             "switch", "reconnect", "moved", "restricted", "hidden", "deny", "stop-pending",
              *CHALLENGES, *OBSCURED, "offered", "stop", "takeover", "adopt",
-             "challenge", "challenge-otp", "challenge-consent", "pinned", "navigate")
+             "challenge", "challenge-otp", "challenge-consent", "challenge-submit", "pinned", "navigate")
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("--app", type=Path, help="use an extracted CMspark.app for both the service and the extension")
     args.add_argument("cases", nargs="*", help="space-separated subset of " + ", ".join(cases))
