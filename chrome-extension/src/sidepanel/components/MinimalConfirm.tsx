@@ -4,6 +4,8 @@
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react"
 import { useAgentStore } from "../store/agentStore"
+import { REVIEW_ACTIONS } from "../mode/surface-by-tool"
+import { codingPreviewLabel } from "../utils/confirmation-preview"
 import type { SecurityConfirmationRequest } from "../types"
 import { composerFocusTarget, isVisibleFocusTarget } from "../navigation/focus-return"
 import { tokens, riskColorDark, riskLabel } from "../ui/tokens"
@@ -23,12 +25,6 @@ const COMPACT_DANGER_BORDER = "#991b1b"
  */
 export function guiTemplateNeedsFullPreview(request: SecurityConfirmationRequest): boolean {
   return request.tool_name === "host_app" && typeof request.full_preview === "string" && request.full_preview.length > 0
-}
-
-function codingPreviewLabel(tool?: string) {
-  if (tool === "acp_start_session") return "编程任务发送预览"
-  if (tool === "acp_permission") return "编程助手申请读取的文件"
-  if (tool === "acp_apply_diff") return "编程助手提出的修改"
 }
 
 export function minimalConfirmHint(request: SecurityConfirmationRequest): string {
@@ -184,6 +180,7 @@ export function MinimalConfirm({ compact = false }: { compact?: boolean } = {}) 
 
   const color = riskColorDark(request.risk_level)
   const label = riskLabel(request.risk_level)
+  const reviewAction = REVIEW_ACTIONS.get(request.tool_name)
   const needsNonce = !!request.nonce_challenge
   const needsCockpit = needsCodingReview || needsNonce || !!request.require_image_review || !!request.expert_team || guiTemplateNeedsFullPreview(request)
   const workerLabel =
@@ -252,8 +249,8 @@ export function MinimalConfirm({ compact = false }: { compact?: boolean } = {}) 
           }
         >
           {label} ·{" "}
-          <span style={{ fontFamily: tokens.fontMono, color: tokens.text }}>
-            {request.tool_name}
+          <span style={{ fontFamily: reviewAction ? tokens.font : tokens.fontMono, color: tokens.text }}>
+            {reviewAction || request.tool_name}
           </span>
           {queueLen > 1 && (
             <span

@@ -158,6 +158,10 @@ test("wait_workers poll transfers to bounded runtime wait before another provide
     assert.equal(s.waits, 1)
     assert.equal(s.inputs.length, 2)
     assert.equal(s.calls.filter(n => n === "wait_workers").length, 1)
+    const guidance = s.inputs[0].tools?.find(t => t.function.name === "wait_workers")?.function.description
+    assert.ok(guidance)
+    assert.match(guidance, /bounded runtime wait/i)
+    assert.doesNotMatch(guidance, /call repeatedly|barrier is not implemented/i)
     for (const w of s.workers) assert.ok(JSON.stringify(s.inputs[1].messages).includes(`OWNED_REPORT_${w.id}`))
   } finally { gates.releaseMultiAgentLlmLoop(s.parent.id) }
 })

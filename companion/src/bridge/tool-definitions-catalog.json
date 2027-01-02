@@ -1442,7 +1442,7 @@
     "type": "function",
     "function": {
       "name": "wait_workers",
-      "description": "Poll-only snapshot of workers in this orchestrator_run (ADR-015). Before the first dispatch this returns an empty list immediately. Does NOT block/sleep for a barrier — call repeatedly or use HITL. True async barrier is not implemented. Each worker also carries `last_run_terminal` + `last_run_ended_at`: null terminal with a set timestamp = the run ended normally; a non-null terminal (e.g. \"circuit_breaker\") = that is how it ended; both absent = it never ran. Use these to tell a dead worker from an idle one (#569). In a parent chat, a successful poll transfers to bounded runtime waiting after this tool batch, yielding the parent model slot for queued workers. The tool itself remains poll-only. On deadline, disclose still-running work rather than repeatedly calling this tool or spawning duplicates.",
+      "description": "Poll-only snapshot of this run, empty before dispatch. Call once. In parent chat, a successful poll hands off to a bounded runtime wait after the tool batch and releases the model slot. The runtime collects reports. On timeout disclose pending work. Do not poll again or dispatch duplicates. last_run_ended_at with no last_run_terminal means normal completion. Inspect terminal errors and review results.",
       "parameters": {
         "type": "object",
         "properties": {},

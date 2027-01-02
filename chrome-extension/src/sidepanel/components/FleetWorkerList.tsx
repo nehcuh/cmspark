@@ -130,10 +130,10 @@ export function FleetWorkerList({
             return (
               <li key={w.id} style={styles.item}>
                 <div style={styles.row}>
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600, fontSize: 13 }}>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600, fontSize: 13, minWidth: 0, overflowWrap: "anywhere" }}>
                     <IconBranch size={13} /> {w.agent_role === "orchestrator" ? "主对话 · " : ""}
                     {w.alias || w.id.slice(0, 8)}
-                    {w.worker_role_label ? ` · ${w.worker_role_label}` : ""}
+                    {w.worker_role_label && w.worker_role_label !== "worker" ? ` · ${w.worker_role_label}` : ""}
                   </span>
                   <span style={{ fontSize: 12, color: w.task_status === "external_effect_unconfirmed" ? tokens.warningText : statusColor(w.status, busy) }}>
                     {statusLabel(w.status, w.llm_active, state.threadBusyById[w.id], w.task_status)}

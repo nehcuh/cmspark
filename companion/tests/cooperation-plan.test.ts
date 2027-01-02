@@ -295,7 +295,8 @@ test("planned spawn uses the saved task goal for confirmation and the worker bri
   assert.equal(previews.length, 0)
 
   for (const [taskId, goal] of [["a", "Rephrased task"], ["b", undefined]] as const) {
-    const parsed = tryParseToolArgs("spawn_worker", { ...spawnParams(c, p, taskId), goal })
+    const alias = taskId === "b" ? "用户选择的名称" : undefined
+    const parsed = tryParseToolArgs("spawn_worker", { ...spawnParams(c, p, taskId), goal, alias })
     assert.equal(parsed.ok, true)
     if (!parsed.ok) return
     const approved = await admit(parsed.args)
@@ -305,7 +306,13 @@ test("planned spawn uses the saved task goal for confirmation and the worker bri
     const result = await c.call("spawn_worker", approved.finalParams)
     assert.equal(result.success, true, result.error)
     const savedGoal = p.tasks.find(t => t.id === taskId)!.goal
-    assert.ok(previews.at(-1)!.includes(`goal=${JSON.stringify(savedGoal)}`))
+    assert.equal(previews.at(-1)!.split("\n")[1], `目标　${JSON.stringify(savedGoal)}`)
+    const name = alias ?? "a · 第 1 次"
+    assert.equal(c.tm.get(result.data.worker_id)!.alias, name)
+    assert.equal(approved.finalParams.alias, name)
+    assert.ok(previews.at(-1)!.includes(name))
+    assert.match(previews.at(-1)!.split("\n")[2], /允许工具.*get_page_text/)
+    assert.match(previews.at(-1)!, /验收条件.*coverage/)
     assert.ok(c.kicks.at(-1)!.message.includes(`\n${savedGoal}\n`))
   }
 })

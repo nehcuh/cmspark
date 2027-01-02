@@ -6,6 +6,7 @@ import {
   contextBarTabsForLevel,
   contextBarOverflowTabsForLevel,
   levelBadgeLabel,
+  levelEscalateToast,
   type ModeInput,
 } from "../src/sidepanel/mode/mode-controller"
 
@@ -178,4 +179,16 @@ test("contextBarOverflowTabsForLevel excludes primary and includes packs/board",
   const l1 = contextBarOverflowTabsForLevel("browser")
   assert.ok(l1.includes("packs") && l1.includes("board") && l1.includes("history"))
   assert.ok(!l1.includes("tabs") && !l1.includes("skills"))
+})
+
+test("collaboration keeps approval without announcing or pinning a desktop session", () => {
+  for (const tool of ["spawn_worker", "spawn_expert_team", "ask_user", "board_complete", "skill_install"]) {
+    const pending = { ...base, pendingConfirmToolNames: [tool] }
+    assert.equal(deriveCapabilityLevel(pending), "chat")
+    assert.equal(deriveCapabilityLevel({ ...pending, lastBrowserToolAt: base.now }), "browser")
+    assert.equal(deriveCapabilityLevel({ ...pending, computerTaskStatus: "running" }), "computer")
+    assert.equal(deriveCapabilityLevel({ ...pending, pendingConfirmToolNames: [tool, "host_app"] }), "computer")
+  }
+  for (const state of [null, "paused", "finished"] as const) assert.equal(levelEscalateToast("computer", state), null)
+  assert.equal(levelEscalateToast("computer", "running"), "桌面任务已开始")
 })

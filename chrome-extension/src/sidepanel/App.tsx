@@ -210,17 +210,10 @@ function AppContent() {
     return () => window.removeEventListener("cmspark:toast", onToast as EventListener)
   }, [showToast])
   const { level, badgeLabel } = useCapabilityMode(onEscalate)
-  const isComputer = level === "computer"
   const codingVisible = codingPanelOpen && codingPanelThreadRef.current === appState.activeThreadId
 
-  // P1: auto-open Cockpit when entering L2 (openOrFocus is idempotent)
-  useEffect(() => {
-    if (!isComputer) return
-    chrome.runtime.sendMessage({ type: "cockpit.open" }, () => {
-      void chrome.runtime.lastError
-    })
-  }, [isComputer])
-
+  // Automatic focus belongs to background/cockpit-focus-policy.ts. A
+  // second open from the panel races popup ownership and ignores stale intents.
   return (
     <ContextPanelHostProvider capabilityLevel={level} openMeetingWorkspace={openWorkbench}>
     <WorkspaceFrame

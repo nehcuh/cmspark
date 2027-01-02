@@ -47,17 +47,21 @@ export function useCapabilityMode(
     tick,
   ])
 
-  const prevRef = useRef<CapabilityLevel | null>(null)
+  // A pending confirmation can precede a real desktop task or be denied.
+  // Only a running task supplies the start notification, even after a pin.
+  const status = state.computerTask?.status ?? null
+  const runningId = status === "running" || status === "paused" ? state.computerTask?.taskId : undefined
+  const prevRef = useRef<{ level: CapabilityLevel; runningId?: string } | null>(null)
   useEffect(() => {
     const prev = prevRef.current
-    prevRef.current = level
-    if (prev == null) return
-    const order = { chat: 0, browser: 1, computer: 2 } as const
-    if (order[level] > order[prev]) {
-      const msg = levelEscalateToast(level)
-      if (msg && onEscalate) onEscalate(msg)
+    prevRef.current = { level, runningId }
+    if (!prev) return
+    if ((level === "browser" && prev.level === "chat") ||
+        (level === "computer" && runningId && prev.runningId !== runningId)) {
+      const msg = levelEscalateToast(level, status)
+      if (msg) onEscalate?.(msg)
     }
-  }, [level, onEscalate])
+  }, [level, runningId, status, onEscalate])
 
   const live =
     state.computerTask?.status === "running" ||

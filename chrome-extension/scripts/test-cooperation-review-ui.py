@@ -145,6 +145,30 @@ with tempfile.TemporaryDirectory() as out, sync_playwright() as p:
         {"type":"fleet.stop_all", "orchestrator_run_id":"live"}]
     page.evaluate("fleetFrame(['outside-this-run'])")
     expect(strip).to_have_count(0)
+    # Only the background owns automatic review windows. The panel must not race it.
+    page.evaluate("""()=>{
+      window.confirmAction=(tool)=>sendFrame({type:'security.confirmation.request',confirmation_id:tool,
+        thread_id:owner.id,tool_name:tool,dangerous_apis:[tool],risk_level:'high',
+        code_preview:'仅验证本地页面的测试结果',full_preview:'仅验证本地页面的测试结果',
+        timeout_ms:45000,requested_at:new Date().toISOString()})
+      window.resolveAction=tool=>sendFrame({type:'security.confirmation.resolved',confirmation_id:tool})
+      window.deskOpens=()=>sent.filter(f=>f.type==='cockpit.open').length
+    }""")
+    for name, caption in [("spawn_worker", "启动子任务"), ("board_complete", "提交任务板")]:
+        before = page.evaluate("deskOpens()")
+        page.evaluate("tool=>confirmAction(tool)", name)
+        confirm = page.locator("[data-minimal-confirm]")
+        expect(confirm).to_be_visible()
+        expect(confirm).to_contain_text(caption)
+        expect(page.get_by_text("已升级至 Computer Use", exact=False)).to_have_count(0)
+        expect(page.get_by_text("桌面任务已开始", exact=False)).to_have_count(0)
+        expect(confirm.get_by_role("button", name="拒绝", exact=True)).to_be_focused()
+        assert not page.evaluate("sent.some(f=>f.type==='security.confirmation.response'&&f.approved)")
+        page.keyboard.press("Escape")
+        page.wait_for_function("tool=>sent.some(f=>f.type==='security.confirmation.response'&&f.confirmation_id===tool&&!f.approved)", arg=name)
+        page.evaluate("tool=>resolveAction(tool)", name)
+        expect(confirm).to_have_count(0)
+        assert page.evaluate("deskOpens()") == before
     assert not errors, errors
     browser.close()
 print("PASS local summary, provider cache, scoped evidence, refresh, revocation, keyboard and 5 sizes")

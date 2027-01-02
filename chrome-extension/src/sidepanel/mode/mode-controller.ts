@@ -148,12 +148,12 @@ export function levelBadgeLabel(
   }
 }
 
-export function levelEscalateToast(level: CapabilityLevel): string | null {
+export function levelEscalateToast(level: CapabilityLevel, status: ComputerTaskStatusInput = null): string | null {
   switch (level) {
     case "browser":
       return "已升级至网页 Agent — 可操作浏览器标签页"
     case "computer":
-      return "已升级至 Computer Use — 桌面操控进行中"
+      return status === "running" ? "桌面任务已开始" : null
     default:
       return null
   }
