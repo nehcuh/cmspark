@@ -8,7 +8,7 @@ import type { CanonicalToolDefinition } from "../provider"
 import type { ReasoningEffort } from "../reasoning-effort"
 
 export const liveResponseItems = Symbol("liveResponseItems")
-type ToolSearchCall = { type: "tool_search_call"; call_id: string; execution: "client"; arguments: { query?: string } }
+type ToolSearchCall = { type: "tool_search_call"; id?: string; status?: string; call_id: string; execution: "client"; arguments: { query?: string } }
 export type LiveResponseItem = ResponseReasoningItem | ResponseOutputMessage | ResponseFunctionToolCall | ToolSearchCall
 
 function functionTool({ function: fn }: CanonicalToolDefinition) {
@@ -104,6 +104,84 @@ export async function completeOpenAIResponses(client: OpenAI, model: string, eff
 }
 
 /** Preserve ordered opaque items for the current tool loop only. */
+type OutputItem = Response["output"][number] | ToolSearchCall
+type SeenOutput = {
+  type: string
+  itemId?: string
+  callId?: string
+  name?: string
+  initial?: string
+  delta: string
+  argumentsDone?: string
+  closed: boolean
+}
+
+/** Gateways can send only the terminal output. Every streamed item we did
+ * receive must agree with the same final position before the batch runs. */
+class ResponseOutputs {
+  private seen = new Map<number, SeenOutput>()
+  private itemIds = new Map<string, number>()
+
+  private bind(index: number, slot: SeenOutput, id?: string) {
+    if (id === undefined) return
+    if (typeof id !== "string" || !id || (slot.itemId !== undefined && slot.itemId !== id) ||
+        (this.itemIds.has(id) && this.itemIds.get(id) !== index)) throw new IncompleteToolBatch()
+    slot.itemId = id
+    this.itemIds.set(id, index)
+  }
+
+  item(index: number, item: OutputItem, stage: "added" | "done" | "final") {
+    const prior = this.seen.get(index)
+    if (!Number.isSafeInteger(index) || index < 0 || !item || typeof item.type !== "string" ||
+        prior && (stage === "added" || prior.type !== item.type || stage === "done" && prior.closed)) throw new IncompleteToolBatch()
+    const slot: SeenOutput = prior ?? { type: item.type, delta: "", closed: false }
+    const id = "id" in item ? item.id : undefined
+    if (slot.itemId && id === undefined && slot.callId) throw new IncompleteToolBatch()
+    this.bind(index, slot, id)
+    if (item.type === "function_call" || item.type === "tool_search_call") {
+      const name = item.type === "function_call" ? item.name : SEARCH_MCP
+      const args = item.type === "function_call" ? item.arguments : JSON.stringify(item.arguments)
+      if (typeof name !== "string" || !name || typeof item.call_id !== "string" || !item.call_id ||
+          (item.type === "tool_search_call" && item.execution !== "client") ||
+          (item.status !== undefined && item.status !== "completed" && !(stage === "added" && item.status === "in_progress")) ||
+          (prior && (prior.name !== name || prior.callId !== item.call_id))) throw new IncompleteToolBatch()
+      slot.name = name
+      slot.callId = item.call_id
+      if (stage === "added") {
+        if (args !== undefined && typeof args !== "string") throw new IncompleteToolBatch()
+        slot.initial = args
+      } else this.finishArguments(slot, args)
+    }
+    if (stage === "done") slot.closed = true
+    if (stage === "final") this.seen.delete(index)
+    else this.seen.set(index, slot)
+  }
+
+  private finishArguments(slot: SeenOutput, args: string) {
+    if (typeof args !== "string" || (slot.initial && slot.initial !== args) ||
+        !args.startsWith(slot.delta) || (slot.argumentsDone !== undefined && slot.argumentsDone !== args))
+      throw new IncompleteToolBatch()
+    slot.argumentsDone = args
+  }
+
+  fragment(index: number, id: string, delta: string | undefined, done?: { name?: string; arguments: string }) {
+    const slot = this.seen.get(index)
+    if (!slot || slot.type !== "function_call" || slot.closed || slot.argumentsDone !== undefined) throw new IncompleteToolBatch()
+    this.bind(index, slot, id)
+    if (done) {
+      if (done.name !== undefined && done.name !== slot.name) throw new IncompleteToolBatch()
+      this.finishArguments(slot, done.arguments)
+    } else {
+      if (typeof delta !== "string") throw new IncompleteToolBatch()
+      slot.delta += delta
+    }
+  }
+
+  assertComplete() {
+    for (const slot of this.seen.values()) if (slot.callId) throw new IncompleteToolBatch()
+  }
+}
+
 export async function* streamOpenAIResponses(client: OpenAI, model: string, effort: ReasoningEffort | undefined,
   params: StreamChatParams): AsyncGenerator<CanonicalStreamEvent> {
   const search = params.tools?.find(t => t.function.name === SEARCH_MCP)
@@ -124,7 +202,7 @@ export async function* streamOpenAIResponses(client: OpenAI, model: string, effo
     signal: params.signal,
     ...(params.rejectRedirects || params.promptCacheKey ? { fetchOptions: { redirect: "error" } } : {}),
   }))
-  const calls = new Map<number, { id: string; name: string; args: string; itemId?: string; done?: string }>()
+  const observed = new ResponseOutputs()
   let response: Response | undefined
   let visibleText = ""
   for await (const event of wireEvents(stream)) {
@@ -133,24 +211,12 @@ export async function* streamOpenAIResponses(client: OpenAI, model: string, effo
       yield { type: "token", text: event.delta }
     } else if (event.type === "response.reasoning_summary_text.delta" || event.type === "response.reasoning_text.delta") {
       yield { type: "reasoning", text: event.delta }
-    } else if (event.type === "response.output_item.added" && event.item.type === "function_call") {
-      // Never let a partial or reordered tool batch reach the executor. Gateway
-      // streams may omit item deltas. Bind those we did see to the final output.
-      if (!Number.isSafeInteger(event.output_index) || event.output_index < 0 || calls.has(event.output_index) ||
-          typeof event.item.call_id !== "string" || !event.item.call_id ||
-          typeof event.item.name !== "string" || !event.item.name) throw new IncompleteToolBatch()
-      calls.set(event.output_index, { id: event.item.call_id, name: event.item.name, itemId: event.item.id, args: "" })
-    } else if (event.type === "response.function_call_arguments.delta" || event.type === "response.function_call_arguments.done") {
-      const call = calls.get(event.output_index)
-      if (!call || call.done !== undefined || (event.item_id !== undefined && call.itemId !== undefined && event.item_id !== call.itemId))
-        throw new IncompleteToolBatch()
-      if (event.type === "response.function_call_arguments.delta") {
-        if (typeof event.delta !== "string") throw new IncompleteToolBatch()
-        call.args += event.delta
-      } else {
-        if (typeof event.arguments !== "string" || !event.arguments.startsWith(call.args)) throw new IncompleteToolBatch()
-        call.done = event.arguments
-      }
+    } else if (event.type === "response.output_item.added" || event.type === "response.output_item.done") {
+      observed.item(event.output_index, event.item, event.type === "response.output_item.added" ? "added" : "done")
+    } else if (event.type === "response.function_call_arguments.delta") {
+      observed.fragment(event.output_index, event.item_id, event.delta)
+    } else if (event.type === "response.function_call_arguments.done") {
+      observed.fragment(event.output_index, event.item_id, undefined, event)
     } else if (event.type === "response.completed" || event.type === "response.incomplete") {
       if (event.response?.status !== (event.type === "response.completed" ? "completed" : "incomplete")) {
         throw new IncompleteToolBatch()
@@ -161,11 +227,11 @@ export async function* streamOpenAIResponses(client: OpenAI, model: string, effo
       throw new Error("Responses request failed")
     }
   }
-  if (!response && calls.size) throw new IncompleteToolBatch()
+  if (!response) observed.assertComplete()
   if (!response) throw new Error("Responses stream closed before completion")
   if (response.usage) yield { type: "usage", ...responsesUsage(response.usage) }
   const finish = checkResponse(response)
-  const output = response.output as Array<Response["output"][number] | ToolSearchCall>
+  const output = response.output as OutputItem[]
   const items: LiveResponseItem[] = []
   for (const item of output) {
     if (item.type === "tool_search_call" && search) {
@@ -183,21 +249,15 @@ export async function* streamOpenAIResponses(client: OpenAI, model: string, effo
   const ids = new Set<string>()
   const batch: CanonicalStreamEvent[] = []
   for (const [position, item] of output.entries()) {
+    observed.item(position, item, "final")
     if (item.type !== "function_call" && !(item.type === "tool_search_call" && search)) continue
-    if ("status" in item && item.status !== undefined && item.status !== "completed") throw new IncompleteToolBatch()
     const name = item.type === "function_call" ? item.name : SEARCH_MCP
     const args = item.type === "function_call" ? item.arguments : JSON.stringify(item.arguments)
-    const call = calls.get(position)
-    if (typeof name !== "string" || !name || typeof item.call_id !== "string" || !item.call_id ||
-        ids.has(item.call_id) || typeof args !== "string") throw new IncompleteToolBatch()
-    if (call && (item.type !== "function_call" || call.id !== item.call_id || call.name !== name ||
-        call.itemId !== undefined && item.id !== call.itemId ||
-        !args.startsWith(call.args) || call.done !== undefined && call.done !== args)) throw new IncompleteToolBatch()
+    if (ids.has(item.call_id)) throw new IncompleteToolBatch()
     ids.add(item.call_id)
-    calls.delete(position)
     batch.push({ type: "tool_call_delta", index: batch.length, id: item.call_id, name, arguments: args })
   }
-  if (calls.size) throw new IncompleteToolBatch()
+  observed.assertComplete()
   yield* batch
   yield { type: "done", finish_reason: batch.length ? "tool_calls" : "stop", ...(batch.length ? { responseItems: items } : {}) }
 }

@@ -66,53 +66,42 @@ export async function* readSse(
     yield { name, data }
   }
 
+  const field = function* (line: string): Generator<SsePayload> {
+    if (!line) { yield* flushEvent(); return }
+    if (line.startsWith(":")) return
+    const sep = line.indexOf(":")
+    const key = sep < 0 ? line : line.slice(0, sep)
+    const value = sep < 0 ? "" : line.slice(sep + 1 + Number(line[sep + 1] === " "))
+    if (key === "event") currentEvent = value.trim()
+    if (key === "data") {
+      size += value.length + 1
+      if (size > MAX_EVENT) throw new IncompleteToolBatch()
+      dataLines.push(value)
+    }
+  }
+
+  // CR and LF each terminate a line. A CRLF pair, even across separate
+  // decoded chunks or an empty UTF-8 partial read, terminates only one.
+  let afterCR = false
   for await (const text of feed()) {
-    buffer += text
-    let nl: number
-    while ((nl = buffer.indexOf("\n")) >= 0) {
-      let line = buffer.slice(0, nl)
-      buffer = buffer.slice(nl + 1)
-      if (line.endsWith("\r")) line = line.slice(0, -1)
-
-      if (line === "") {
-        // event boundary
-        yield* flushEvent()
-        continue
+    if (!text) continue
+    let start = afterCR && text[0] === "\n" ? 1 : 0
+    afterCR = false
+    for (let i = start; i < text.length; i++) {
+      if (text[i] !== "\r" && text[i] !== "\n") continue
+      if (buffer.length + i - start > MAX_EVENT) throw new IncompleteToolBatch()
+      yield* field(buffer + text.slice(start, i))
+      buffer = ""
+      if (text[i] === "\r") {
+        if (text[i + 1] === "\n") i++
+        else if (i + 1 === text.length) afterCR = true
       }
-      if (line.startsWith(":") || line.startsWith(" ")) {
-        // comment / ignore
-        continue
-      }
-      if (line.startsWith("event:")) {
-        currentEvent = line.slice(6).trim()
-        continue
-      }
-      if (line.startsWith("data:")) {
-        // Spec: optional single space after colon
-        let payload = line.slice(5)
-        if (payload.startsWith(" ")) payload = payload.slice(1)
-        size += payload.length + 1
-        if (size > MAX_EVENT) throw new Error("SSE event too large")
-        dataLines.push(payload)
-        continue
-      }
-      // ignore id: retry: etc.
+      start = i + 1
     }
-    if (buffer.length + size > MAX_EVENT) throw new Error("SSE event too large")
+    buffer += text.slice(start)
+    if (buffer.length + size > MAX_EVENT) throw new IncompleteToolBatch()
   }
-
-  // trailing event without final blank line
-  if (buffer.length > 0) {
-    let line = buffer
-    if (line.endsWith("\r")) line = line.slice(0, -1)
-    if (line.startsWith("data:")) {
-      let payload = line.slice(5)
-      if (payload.startsWith(" ")) payload = payload.slice(1)
-      dataLines.push(payload)
-    } else if (line.startsWith("event:")) {
-      currentEvent = line.slice(6).trim()
-    }
-  }
+  if (buffer) yield* field(buffer)
   yield* flushEvent()
 }
 

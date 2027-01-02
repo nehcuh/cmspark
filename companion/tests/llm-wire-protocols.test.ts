@@ -436,6 +436,68 @@ for (const protocol of ["openai-responses", "gemini"] as const) {
   })
 }
 
+for (const eol of ["\r", "\n", "\r\n"]) {
+  test("SSE preserves mixed keep-alive lines and " + JSON.stringify(eol) + " delimiters across reads", async t => {
+    const { readSse } = await import("../src/llm/providers/sse")
+    const { base, receipts } = await endpoint(t, (_, res, n) => {
+      if (n > 1) return sse(res, [{ choices: [{ index: 0, delta: { content: "好" }, finish_reason: "stop" }] }])
+      const lines = ['{"observation_id":"p1', "2", '3"}'].map((part, i) => {
+        const fn = { ...(i === 0 && { name: "browser_sources" }), arguments: part }
+        const call = { index: 0, ...(i === 0 && { id: "q" }), function: fn }
+        return (i === 1 ? ": keepalive\r" : "") + "data: " + JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [call] } }] })
+      })
+      lines.push('data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}')
+      res.writeHead(200, { "Content-Type": "text/event-stream" })
+      res.end(lines.join(eol + eol) + eol + eol)
+    })
+    const result = await runWireTurn(base, "openai")
+    assert.deepEqual(result.observed, ["p123"])
+    assert.equal(receipts.length, 2)
+    const bytes = Buffer.from(["event: sample", "data: 第一", ": ok\rdata: 第二", "", "data: end"].join(eol))
+    const records = []
+    for await (const event of readSse((async function* () {
+      for (const byte of bytes) yield Uint8Array.of(byte)
+    })())) records.push(event)
+    assert.deepEqual(records, [{ name: "sample", data: "第一\n第二" }, { name: undefined, data: "end" }])
+  })
+}
+
+for (const mode of ["valid", "done-only", "added-target", "done-target", "incomplete-done",
+  "done-id", "done-name", "done-call", "done-kind", "changed-final", "delta-after-done", "wrong-argument-name"]) {
+  test("OpenAI Responses binds each received item snapshot before dispatch: " + mode, async t => {
+    const { base, receipts } = await endpoint(t, (_, res, n) => {
+      if (n > 1) return sse(res, [{ type: "response.completed", response: responsesReply }])
+      const args = (value: string) => JSON.stringify({ observation_id: value })
+      const item = { type: "function_call", id: "fc_1", call_id: "call_1", name: "browser_sources",
+        status: "completed", arguments: args("p123") }
+      const done = { ...item }
+      if (mode === "done-target") done.arguments = args("p13")
+      if (mode === "incomplete-done") done.status = "incomplete"
+      if (mode === "done-id") done.id = "fc_2"
+      if (mode === "done-name") done.name = "list_tabs"
+      if (mode === "done-call") done.call_id = "call_2"
+      if (mode === "done-kind") done.type = "message"
+      const delta = { type: "response.function_call_arguments.delta", item_id: item.id, output_index: 0, delta: item.arguments }
+      const fragments = [delta, { type: "response.function_call_arguments.done", item_id: item.id, output_index: 0,
+        arguments: item.arguments, name: mode === "wrong-argument-name" ? "list_tabs" : item.name }]
+      const final = mode === "changed-final" ? { ...item, arguments: args("p13") } : item
+      sse(res, [
+        ...(mode === "done-only" ? [] : [{ type: "response.output_item.added", output_index: 0, item: { ...item,
+          arguments: mode === "added-target" ? args("p13") : "", status: "in_progress" } }]),
+        ...(["valid", "incomplete-done", "wrong-argument-name"].includes(mode) ? fragments : []),
+        { type: "response.output_item.done", output_index: 0, item: done },
+        ...(mode === "delta-after-done" ? [delta] : []),
+        { type: "response.completed", response: { status: "completed", output: [final] } },
+      ])
+    })
+    const result = await runWireTurn(base, "openai-responses")
+    const ok = mode === "valid" || mode === "done-only"
+    assert.deepEqual(result.observed, ok ? ["p123"] : [])
+    assert.equal(receipts.length, ok ? 2 : 1)
+    assert.equal(result.sent.filter(e => e.type === "chat.error").length, ok ? 0 : 1)
+  })
+}
+
 const toolDelta = { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "read_a", type: "function",
   function: { name: "list_tabs", arguments: "{}" } }] } }] }
 const responseTool = { type: "function_call", call_id: "read_a", name: "list_tabs", arguments: "{}" }
