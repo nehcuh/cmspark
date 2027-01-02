@@ -1,4 +1,4 @@
-import { IncompleteToolBatch, modelWireError } from "./wire-error"
+import { IncompleteToolBatch, modelWireError, wireResult } from "./wire-error"
 /**
  * Anthropic Messages LlmProvider — fetch + SSE (no @anthropic-ai/sdk).
  * Headers via headers.ts (L7 first-party deny, clean UA / claude_code_compat).
@@ -168,7 +168,10 @@ export class AnthropicProvider implements LlmProvider {
       throw modelWireError({ status: response.status, message: errText })
     }
 
-    const json = (await response.json()) as AnthropicMessageResponse
+    const json = await wireResult(response.json()) as AnthropicMessageResponse
+    if (!Array.isArray(json?.content) || json.content.some(block => typeof block?.type !== "string" ||
+        (block.type === "text" && typeof block.text !== "string") ||
+        (block.type === "thinking" && typeof block.thinking !== "string"))) throw modelWireError(null)
     return mapAnthropicCompleteResponse(json)
   }
 }
@@ -242,6 +245,8 @@ export async function* parseAnthropicSseStream(
 ): AsyncGenerator<CanonicalStreamEvent> {
   /** Anthropic content-block index → tool-call index among tool_use only. */
   const toolIndexByBlock = new Map<number, number>()
+  const closedBlocks = new Set<number>()
+  let messageEnded = false
   let nextToolIndex = 0
   let finishReason: string | null | undefined
   let usage: AnthropicUsage | undefined
@@ -250,7 +255,8 @@ export async function* parseAnthropicSseStream(
     eventName: string | undefined,
     data: string,
   ): Generator<CanonicalStreamEvent> {
-    if (!data || data === "[DONE]") return
+    if (!data) return
+    if (data === "[DONE]") { messageEnded = true; return }
     let parsed: Record<string, unknown>
     try {
       parsed = JSON.parse(data) as Record<string, unknown>
@@ -260,6 +266,15 @@ export async function* parseAnthropicSseStream(
 
     const type = (parsed.type as string) || eventName || ""
 
+    if (messageEnded && type !== "ping" && type !== "message_stop") throw new IncompleteToolBatch()
+    if (type === "content_block_stop") {
+      closedBlocks.add(typeof parsed.index === "number" ? parsed.index : 0)
+      return
+    }
+    if (type === "content_block_start" || type === "content_block_delta") {
+      const index = typeof parsed.index === "number" ? parsed.index : 0
+      if (finishReason || closedBlocks.has(index)) throw new IncompleteToolBatch()
+    }
     if (type === "content_block_start") {
       const index = typeof parsed.index === "number" ? parsed.index : 0
       const block = parsed.content_block as
@@ -267,7 +282,7 @@ export async function* parseAnthropicSseStream(
         | undefined
       if (!block) return
       if (block.type === "tool_use") {
-        if (finishReason || toolIndexByBlock.has(index)) throw new IncompleteToolBatch()
+        if (toolIndexByBlock.has(index)) throw new IncompleteToolBatch()
         const toolIdx = nextToolIndex++
         toolIndexByBlock.set(index, toolIdx)
         if (!gateway) live.set(index, { type: "tool_slot", index: toolIdx })
@@ -313,13 +328,8 @@ export async function* parseAnthropicSseStream(
         return
       }
       if (delta.type === "input_json_delta" && delta.partial_json != null) {
-        const toolIdx = toolIndexByBlock.has(index)
-          ? toolIndexByBlock.get(index)!
-          : (() => {
-              const t = nextToolIndex++
-              toolIndexByBlock.set(index, t)
-              return t
-            })()
+        const toolIdx = toolIndexByBlock.get(index)
+        if (toolIdx === undefined || typeof delta.partial_json !== "string") throw new IncompleteToolBatch()
         yield {
           type: "tool_call_delta",
           index: toolIdx,
@@ -358,6 +368,7 @@ export async function* parseAnthropicSseStream(
     }
 
     if (type === "message_stop" || type === "error") {
+      messageEnded = true
       // done emitted after stream ends
       if (type === "error") {
         throw new Error("Anthropic SSE error event")

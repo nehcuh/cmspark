@@ -1,4 +1,4 @@
-import { imageUnsupported } from "./wire-error"
+import { imageUnsupported, modelWireError, wireResult } from "./wire-error"
 import { mergeChatUsage } from "../chat-usage"
 import { randomUUID } from "node:crypto"
 import type { LlmConfig } from "../../config"
@@ -111,10 +111,13 @@ export class GeminiProvider implements LlmProvider {
 
   async complete(params: CompleteParams): Promise<CompleteResult> {
     const response = await this.request(params, false)
-    const chunk = await response.json() as GeminiChunk
+    const chunk = await wireResult(response.json()) as GeminiChunk
+    if (!chunk || typeof chunk !== "object" || (chunk.candidates && !Array.isArray(chunk.candidates)))
+      throw modelWireError(null)
     const item = candidate(chunk)
     const finish_reason = finishReason(item?.finishReason)
     const parts = item?.content?.parts ?? []
+    if (!Array.isArray(parts) || parts.some(p => !p || typeof p !== "object")) throw modelWireError(null)
     const content = parts.filter(p => !p.thought && typeof p.text === "string").map(p => p.text).join("").trim()
     if (parts.some(p => p.functionCall)) throw new Error("Unexpected Gemini function call")
     return { content, finish_reason, ...(chunk.usageMetadata ? { usage: usage(chunk.usageMetadata) } : {}) }

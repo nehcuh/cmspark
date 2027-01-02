@@ -58,6 +58,20 @@ test("both unversioned WS editors refuse to redirect environment and saved keys"
   })
   config.clearConfigCache()
   const base_url = "https://moved.invalid/other"
+  const original = config.getConfig().llm.base_url
+  const submit = async (llm: object) => {
+    const result = await handleConfigFamily("config.set", { config: { llm }, config_revision: config.getConfigSnapshot().revision })
+    config.clearConfigCache()
+    return result.type
+  }
+  for (const protocol of ["gemini", "openai-responses"]) {
+    assert.equal(await submit({ protocol, base_url }), "error")
+    assert.equal(await submit({ protocol }), "config.updated")
+    assert.equal(await submit({ base_url }), "error")
+    assert.equal(await submit({ protocol: "openai" }), "config.updated")
+    assert.equal(config.getConfig().llm.base_url, original)
+    assert.equal(config.getConfig().llm.api_key, "owned-unrelated-environment")
+  }
   for (const stored of [false, true]) {
     if (stored) config.saveConfig({ llm: { ...config.getConfig().llm, api_key: "owned-stored" } }, { llmKey: true })
     const { config: before, revision } = config.getConfigSnapshot()

@@ -230,6 +230,10 @@ export function createCooperationPlan(tm: ThreadManager, ownerId: string, input:
     for (const criterion of task.criteria) {
       if (criterion.input_ref && (!task.input_refs.includes(criterion.input_ref) ||
           !inputs.some(i => i.ref === criterion.input_ref))) throw new Error("criterion requires one of the task's versioned inputs")
+      // Identical literal quotes count as one source. Reject before locking
+      // the plan so the planner can split independent checks without retries.
+      if (criterion.required_quote && (criterion.min_sources ?? 1) > 1)
+        throw new Error("Split required_quote and min_sources > 1 into separate criteria. 请把逐字核对和多个独立来源拆成两项验收条件。")
       if ((criterion.min_sources || criterion.required_quote) && !criterion.input_ref) throw new Error("source constraints require a versioned input_ref")
     }
     for (const refs of [task.depends_on, task.input_refs, task.writes ?? [], task.required_tools]) {

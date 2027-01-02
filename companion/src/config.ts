@@ -1542,7 +1542,9 @@ function saveConfigInternalBody(config: Partial<CompanionConfig>, intent?: Confi
   if (!intent?.replaceLlm && changedMain) {
     // Missing revision is also valid legacy WS syntax. Only the explicit
     // non-interactive CLI intent can bind a proxy to an environment key.
-    if (!explicitLlm && ((!clearOnMove && storedLlmKey) || (!cliProxy && getEnvApiKey(updated.llm.protocol)))) throw new Error(NEW_ENDPOINT_KEY)
+    // A later protocol-only edit (or reload) can re-enable the fallback.
+    // Guard the destination change even while the selected wire ignores it.
+    if (!explicitLlm && ((!clearOnMove && storedLlmKey) || (!cliProxy && getEnvApiKey()))) throw new Error(NEW_ENDPOINT_KEY)
     // Deep-merge must not bring back values masked out by the UI for the previous service.
     delete updated.llm.extra_headers
     if (config.llm?.extra_headers) updated.llm.extra_headers = structuredClone(config.llm.extra_headers)

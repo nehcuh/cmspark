@@ -346,6 +346,17 @@ const responseTool = { type: "function_call", call_id: "read_a", name: "list_tab
 for (const [name, protocol, frames] of [
   ["missing finish", "openai", [toolDelta]],
   ["inconsistent finish", "openai", [toolDelta, { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }]],
+  ["arguments after block stop", "anthropic", [
+    { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "read_a", name: "list_tabs", input: {} } },
+    { type: "content_block_stop", index: 0 },
+    { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: '{"n":42}' } },
+    { type: "message_delta", delta: { stop_reason: "tool_use" } }, { type: "message_stop" },
+  ]],
+  ["arguments after message stop", "anthropic", [
+    { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "read_a", name: "list_tabs", input: {} } },
+    { type: "message_delta", delta: { stop_reason: "tool_use" } }, { type: "message_stop" },
+    { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: '{"n":42}' } },
+  ]],
   ["partial block", "anthropic", [
     { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "read_a", name: "list_tabs", input: {} } },
     { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: "{}" } },
@@ -390,6 +401,18 @@ for (const protocol of ["openai", "openai-responses", "anthropic"] as const)
     if (fs.existsSync(file)) assert.doesNotMatch(fs.readFileSync(file).subarray(before).toString(), /private-echo-|fixture-only/)
     await assert.rejects(createProvider(config(base, protocol)).complete({ messages }), error =>
       (error as any)?.status === 401 && !/private-echo-|fixture-only/.test(String(error) + JSON.stringify(error)))
+  })
+
+for (const protocol of ["anthropic", "gemini"] as const)
+  test(protocol + " invalid successful JSON never reaches one-shot or image error text", async t => {
+    const { base } = await endpoint(t, (req, res) => {
+      const reflected = req.headers[protocol === "gemini" ? "x-goog-api-key" : "x-api-key"]
+      assert.equal(reflected, key)
+      res.writeHead(200, { "Content-Type": "application/json" })
+      res.end(reflected + " malformed")
+    })
+    await assert.rejects(createProvider(config(base, protocol)).complete({ messages }), error =>
+      String(error) === "Error: Model request failed" && !JSON.stringify(error).includes(key))
   })
 
 test("Gemini usage snapshots keep matching reads and retire stale cache denominators", async t => {
