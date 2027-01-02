@@ -333,6 +333,11 @@ async function actualSeedStore(dir) {
       if(id==='../config')return {getConfigDir:()=>dir,getConfig:()=>{throw Error('UNUSED_CONFIG_READ')}}
       if(relative==='threads/thread-manager.ts'&&id==='node:util')return {isDeepStrictEqual:require('node:util').isDeepStrictEqual}
       if(relative==='threads/thread-manager.ts'&&id==='../orchestrator/worker-effects')return sourceModule('orchestrator/worker-effects.ts')
+      if(relative==='threads/thread-manager.ts'&&id==='../orchestrator/worker-report')return sourceModule('orchestrator/worker-report.ts')
+      if(relative==='orchestrator/worker-report.ts'&&id==='./worker-effects')return sourceModule('orchestrator/worker-effects.ts')
+      if(relative==='orchestrator/worker-report.ts'&&id==='./cooperation-evidence')return sourceModule('orchestrator/cooperation-evidence.ts')
+      if(relative==='orchestrator/cooperation-evidence.ts'&&id==='../security/tool-persistence-redact')return sourceModule('security/tool-persistence-redact.ts')
+      if(relative==='orchestrator/cooperation-evidence.ts'&&id==='../security/redact-rules')return sourceModule('security/redact-rules.ts')
       if(relative==='orchestrator/worker-effects.ts'&&id==='../llm/tool-batch-heal')return sourceModule('llm/tool-batch-heal.ts')
       if((relative==='orchestrator/worker-effects.ts'||relative==='llm/tool-batch-heal.ts')&&id==='../tool/external-effect')return sourceModule('tool/external-effect.ts')
       if(relative==='tool/external-effect.ts'&&id==='./plan-readonly')return sourceModule('tool/plan-readonly.ts')
