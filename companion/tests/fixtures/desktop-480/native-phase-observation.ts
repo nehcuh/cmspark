@@ -3,14 +3,17 @@
 export const nativePhaseNames=["ready_accepted","env_callback","controller_callback","navigation_callback","document_post_attempted","renderer_callback","renderer_admitted","renderer_send_attempted"] as const
 export type NativeNavigationObservation={isSuccessHrSucceeded:boolean,isSuccess:boolean,sourceHrSucceeded:boolean,sourceMatches:boolean,readySample:boolean,webErrorHrSucceeded:boolean,webErrorStatus:number|null}
 export type BootstrapObservationRows773={rows:number[][];seen:Set<string>}
-/** Same closed #773 projection for both unshipped native coordinators. */
-export function recordBootstrapObservation773(id:unknown,{rows,seen}:BootstrapObservationRows773):void{
+/** Both test coordinators use the #773 projection. Only #480 emits the navigation decision. */
+export function recordBootstrapObservation773(id:unknown,{rows,seen}:BootstrapObservationRows773,source:"desktop"|"mcp"="mcp"):void{
  if(typeof id!=="string"||id.length>128||rows.length>=192)return
  const match=/^D480A_BOOT_([1-9]\d?)_([1-8])_([0-2])_(0|[1-9]\d{0,2})_(0|[1-9]\d{0,9})_([0-2])$/.exec(id)
  if(!match||match[0]!==id)return
  const row=match.slice(1).map(Number),[point,ordinal,edge,bucket,code,present]=row
  if(!row.every(Number.isSafeInteger)||point>30||bucket>361||code>0xffffffff)return
- if(edge===0&&(code!==0||present!==2)||edge===1&&present!==2||edge===2&&(![6,8].includes(point)||present===2))return
+ // Only #480 observes the first top-level NavigationStarting callback.
+ const firstNavigation=source==="desktop"&&point===16&&ordinal===1
+ if(edge===0&&(code!==0||present!==2)||edge===1&&present!==2)return
+ if(edge===2&&(present===2||(![6,8].includes(point)&&!firstNavigation)))return
  const key=point+":"+ordinal+":"+edge;if(seen.has(key))return
  seen.add(key);rows.push(row)
 }

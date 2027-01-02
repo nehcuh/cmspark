@@ -98,7 +98,17 @@ function bootstrapObservationFixture773(original, mcp) {
     patch('struct D476Acceptance {','struct D476Acceptance {'+declarations+'\n public:\n static void emit(Desktop&,std::wstring const&);\n static void obBind773(Desktop& h){obHost773=&h;obFlush773();}\n')
     patch('phase=L"ready";ready=true;DESKTOP_TEST_NOTE(ready_accepted)','phase=L"ready";ready=true;DESKTOP_TEST_NOTE(ready_accepted)D476Acceptance::obBind773(*this);')
   }else{
-    patch('class D480Acceptance {','class D480Acceptance {'+declarations)
+    // Site 16 registers the top-level handler. Its first callback shares
+    // ordinal 1, with edge 2 carrying put_Cancel's HRESULT and URI match.
+    // The recorder consumes that slot before sending, even on send failure.
+    patch('class D480Acceptance {','class D480Acceptance {'+declarations+`
+ public:
+ static void obNavigation773(HRESULT result,bool matched) noexcept{obRecord773(16,1,2,static_cast<unsigned>(result),matched?1:0);}
+ private:
+`)
+    const decision='bool allow=uri&&std::wstring(uri)==document_url;CoTaskMemFree(uri);'
+    const cancel='args->put_Cancel(!allow);'
+    patch(decision+cancel,decision+'const HRESULT cancelHr773='+cancel+'D480Acceptance::obNavigation773(cancelHr773,allow);')
     const scope=(anchor,point)=>{one(source,anchor);patch(anchor,anchor+`D480Acceptance::ObScope773 obScope773(${point});`)}
     scope('void D480Acceptance::preConsume(HANDLE input){',1)
     scope('void D480Acceptance::parentCleared(HANDLE parent){',2)
