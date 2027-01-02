@@ -358,6 +358,8 @@ export interface Message {
    * store adopt the persisted id by exact match instead of positional guessing.
    */
   client_message_id?: string
+  /** Historical user-turn marker only. It never grants permission to open a page. */
+  background_window?: true
   /** Paired, provider-reported input and read counts for this chat run only. */
   prompt_cache?: { requests: number; reported: number; input_tokens?: number; cached_input_tokens?: number }
   /** Companion-attached knowledge ledger (Wave 1). Never model-authored. */

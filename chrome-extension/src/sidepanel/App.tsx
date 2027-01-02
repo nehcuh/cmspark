@@ -1,4 +1,5 @@
 import { useActiveTab } from "./hooks/useActiveTab"
+import { useTaskWindow } from "./components/TaskWindow"
 import { useChatContext } from "./utils/chat-context"
 import { openWorkbench } from "./navigation/open-workbench"
 // #469: responsive conversation workspace; root DESIGN.md.
@@ -149,6 +150,7 @@ function AppContent() {
   const [nbImporterOpen, setNbImporterOpen] = useState(false)
   const [showLogs, setShowLogs] = useState(false)
   const { state: appState, dispatch } = useAgentStore()
+  const taskWindow = useTaskWindow(appState.activeThreadId, appState.connectionState === "connected")
   const { toasts, showToast, closeToast } = useToastQueue()
   // Full-height Coding Agent Panel (Zed-like shell) — primary /code surface
   const [codingPanelOpen, setCodingPanelOpen] = useState(false)
@@ -235,14 +237,15 @@ function AppContent() {
           onPopout={handlePopout}
           canPopout={!!appState.activeThreadId}
         />
-        <FocusBand capabilityLevel={level} confirmationInPanel={codingVisible} />
+        <FocusBand capabilityLevel={level} confirmationInPanel={codingVisible}
+          backgroundWindow={taskWindow.enabled || taskWindow.live} />
         <div style={{ position: "relative", height: 0, flexShrink: 0 }}>
           <ToastHost toasts={toasts} onClose={closeToast} />
         </div>
       </>}
       bottom={<>
         <ContextPanelBody />
-        <InputArea capabilityLevel={level} />
+        <InputArea capabilityLevel={level} taskWindow={taskWindow} />
       </>}
       overlays={<>
         {showLogs && <LogBar onClose={() => setShowLogs(false)} />}
@@ -303,7 +306,7 @@ function AppContent() {
       </>}
     >
       <div style={styles.container}>
-        <ChatView />
+        <ChatView backgroundWindow={taskWindow.enabled || taskWindow.live} />
         <FleetWorkerListPortal />
       </div>
     </WorkspaceFrame>
@@ -312,7 +315,10 @@ function AppContent() {
 }
 
 
-function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityLevel }) {
+function InputArea({ capabilityLevel = "chat", taskWindow }: {
+  capabilityLevel?: CapabilityLevel
+  taskWindow: ReturnType<typeof useTaskWindow>
+}) {
   const { state, dispatch } = useAgentStore()
   const chatContext = useChatContext(state.activeThreadId)
   const { openPanelForce, closePanel, activePanel } = useContextPanelHost()
@@ -458,6 +464,8 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
   const needsThread = !state.activeThreadId
   const needsConnection = state.connectionState !== "connected"
   const showStop = threadBusy || isStreaming
+  const canOpenWindow = !isWorker && activeThread?.agent_role !== "orchestrator" &&
+    !needsThread && !needsConnection && !showStop && !taskActive && !state.overlayStandby && !taskWindow.live
 
   const {
     slashVisible, setSlashVisible, slashQuery,
@@ -481,6 +489,7 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
   const overlayStandby = state.overlayStandby
 
   const ingestBlocked =
+    taskWindow.enabled || taskWindow.live ||
     needsThread ||
     needsConnection ||
     threadBusy ||
@@ -500,6 +509,7 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
   const hasContent = text.trim().length > 0 || selectedFiles.length > 0
   // Disable send while dictating — mid-listen send would ship base snapshot only
   const canSend =
+    !taskWindow.pending && !taskWindow.live &&
     composerMode !== "l2_task" &&
     hasContent &&
     state.connectionState === "connected" &&
@@ -545,6 +555,8 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
       return "正在听…"
     }
     if (voice.refining) return "正在纠错…"
+    if (taskWindow.live) return "后台窗口正在工作…"
+    if (taskWindow.enabled) return "希望助手在这个网页上做什么？"
     const busyPh = composerBusyPlaceholder(composerMode, {
       lockCount,
       isWorker,
@@ -627,6 +639,32 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
     if (!sendAllowed || sendingRef.current) return
     if (!trimmed && files.length === 0) return
     if (!state.activeThreadId) { void startFirstThread(); return }
+    if (taskWindow.live || taskWindow.pending) return
+    if (taskWindow.enabled) {
+      if (!canOpenWindow || opts?.enqueue || !trimmed || files.length || threadRefs.length ||
+          state.activeSkillIds.some(id => id !== "browse") || chatContext?.skill_ids?.some(id => id !== "browse") ||
+          chatContext?.knowledge_ids?.length || trimmed.startsWith("/")) {
+        taskWindow.error("请在空闲的普通对话中发送文字任务，先移除附件、引用、知识库和技能。")
+        return
+      }
+      const threadId = state.activeThreadId
+      const draft = textRef.current
+      sendingRef.current = true
+      void taskWindow.begin(trimmed, newTempUserMessageId(threadId)).then(sent => {
+        if (!sent) return
+        // Settle only the original draft even after switching conversations.
+        // A first-message draft can move from the null key to its new ID.
+        setDrafts(before => {
+          const owner = draftOwner === null && before.has(threadId) ? threadId : draftOwner
+          if (before.get(owner) !== draft) return before
+          const next = new Map(before)
+          next.delete(owner)
+          return next
+        })
+        dispatch({ type: "CLEAR_CONTEXT_COMPACTED", threadId })
+      }).finally(() => { sendingRef.current = false })
+      return
+    }
     if (threadBusy) {
       if (files.length > 0) return
       sendingRef.current = true
@@ -885,6 +923,7 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
   const handleStop = () => {
     // SoT §6.4: abort recognition first, then chat.abort
     voice.abortForChatStop()
+    if (taskWindow.live) { void taskWindow.action("stop"); return }
     chrome.runtime.sendMessage({
       type: "chat.abort",
       threadId: state.activeThreadId,
@@ -989,6 +1028,7 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
             </button>
           </div>
         )}
+        {taskWindow.details}
         <div
           className="cm-composer-capsule"
           style={{
@@ -1027,14 +1067,15 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
               onClick={() => fileInputRef.current?.click()}
               // l2_task: ingest is blocked for an active computer task — don't
               // present a clickable affordance whose selection is silently dropped.
-              disabled={needsThread || needsConnection || threadBusy || composerMode === "l2_task" || !!overlayStandby}
-              title="添加文件或图片"
+              disabled={ingestBlocked}
+              title={taskWindow.enabled || taskWindow.live ? "后台窗口只接受文字任务" : "添加文件或图片"}
               aria-label="添加文件或图片"
             >
               <IconAttach size={16} />
             </button>
           )}
-          {!showStop && <span className="cm-key-hint" aria-hidden="true">{state.sendShortcut || "Enter"} 发送</span>}
+          {(canOpenWindow || taskWindow.enabled) && !voice.listening && taskWindow.toggle}
+          {!showStop && !taskWindow.live && <span className="cm-key-hint" aria-hidden="true">{state.sendShortcut || "Enter"} 发送</span>}
           <span style={{ flex: 1 }} />
           {/* #860: only the external engine sends the recording away, so only it
               can discard a recording before anything is uploaded. */}
@@ -1062,7 +1103,7 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
               onClick={() => voice.toggle()}
             />
           )}
-          {showStop && threadBusy && !taskActive && (
+          {showStop && threadBusy && !taskActive && !taskWindow.live && !taskWindow.enabled && (
             <button
               type="button"
               style={styles.sendBtn}
@@ -1073,7 +1114,7 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
               纠偏
             </button>
           )}
-          {showStop && threadBusy && !taskActive && (
+          {showStop && threadBusy && !taskActive && !taskWindow.live && !taskWindow.enabled && (
             <button
               type="button"
               style={styles.attachBtn}
@@ -1084,7 +1125,7 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
               排队
             </button>
           )}
-          <ComposerCruisePicker />
+          {!taskWindow.enabled && !taskWindow.live && <ComposerCruisePicker />}
           {showStop ? (
             <button
               type="button"
@@ -1120,7 +1161,7 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
                         ? "任务进行中，请在确认台发送"
                         : threadBusy
                           ? "本对话处理中"
-                          : "发送"
+                          : taskWindow.enabled ? "发送至后台窗口" : "发送"
               }
             >
               <IconSend size={15} />

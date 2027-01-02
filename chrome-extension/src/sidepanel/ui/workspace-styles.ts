@@ -63,7 +63,17 @@ ${workspaceThemeCSS}
 .cm-chat-content,.cm-composer-dock{width:100%;max-width:740px;margin-left:auto;margin-right:auto;box-sizing:border-box}
 .cm-composer-dock{padding:12px 20px max(18px,env(safe-area-inset-bottom))!important}
 .cm-key-hint{font-size:11px;color:${tokens.textMuted};white-space:nowrap}
-@media(max-width:374px){.cm-key-hint{display:none}}
+@media(max-width:430px){.cm-key-hint{display:none}}
+.cm-task-window-toggle,.cm-task-window-status button{display:inline-flex;align-items:center;justify-content:center;gap:5px;border:0;background:transparent;color:${tokens.textSecondary};font:inherit;font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap;min-height:30px;padding:3px 6px;border-radius:7px}
+.cm-task-window-toggle:hover,.cm-task-window-status button:hover{background:${tokens.bgHover};color:${tokens.text}}
+.cm-task-window-toggle[aria-pressed=true],.cm-task-window-status button:last-child{background:${tokens.accentSoft};color:${tokens.accentText}}
+.cm-task-window{display:grid;gap:4px;padding:4px 2px 10px;min-width:0;font-size:12px;line-height:1.55;color:${tokens.textSecondary}}
+.cm-task-window-label{display:block;text-align:right;color:${tokens.textSecondary};font-size:12px;line-height:1.6;margin-bottom:3px}
+.cm-task-window-error{color:${tokens.dangerText};font-size:12px;line-height:1.5;margin:0 2px 8px}
+.cm-task-window label,.cm-task-window-status{display:flex;gap:10px;align-items:center;min-width:0;color:${tokens.text};font-weight:550}
+.cm-task-window label input{background:${tokens.bgElevated};flex:1;min-width:0;color:${tokens.text};border:1px solid ${tokens.borderStrong};border-radius:8px;padding:7px 9px;font-size:13px}
+.cm-task-window-status strong{flex:1;min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.cm-task-window input:focus-visible,.cm-task-window button:focus-visible,.cm-task-window-toggle:focus-visible{outline:2px solid ${tokens.accent};outline-offset:2px}
 .cm-speaker{display:flex;align-items:center;gap:7px;color:${tokens.text};font-size:13px;font-weight:650;line-height:1.4;margin:0 0 6px}
 .cm-latest{align-self:center;position:absolute;bottom:6px;z-index:1;display:flex;align-items:center;gap:6px;background:${tokens.bgElevated};color:${tokens.text};font:inherit;font-size:12px;cursor:pointer;padding:7px 13px;border:1px solid ${tokens.borderStrong};border-radius:24px;box-shadow:${tokens.shadowSm}}
 .cm-composer-actions{display:flex;align-items:center;gap:8px;min-width:0}

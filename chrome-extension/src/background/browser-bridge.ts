@@ -117,6 +117,9 @@ export class BrowserBridge {
   private sanitizer: PageSanitizer
   /** ADR-015 defense-in-depth: serialize concurrent ops per tabId (see tab-queue.ts). */
   private tabQueue = new TabQueue()
+  runInTabQueue<T>(id: number, run: () => Promise<T>): Promise<T> {
+    return this.tabQueue.run(id, run)
+  }
   /** D13: same-tab browser_download mutual exclusion (reject, do not queue). */
   downloadBusyTabs: Set<number> = new Set()
   private taskTabs = new TaskTabs({

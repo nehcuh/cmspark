@@ -1,5 +1,31 @@
 # TESTING
 
+## 后台窗口（#1105）
+
+- Companion 的 `task-window-1105` 覆盖消息格式、连接、执行、工具声明、取消和历史分支。同一连接的普通页与后台页共用模型调用编号时，`ws-tool-forward` 核对两份结果、迟到回执及进度卡片的归属。`task-tabs-server-path-848` 在实际分派器的确认、转发和返回三个阶段更换所有者或权限。
+- 扩展的 `task-windows-1105` 覆盖排队、移走、换页、失联和文档内写入前的校验。`ws-client-orphan-socket` 检查连接切换不重发旧授权。
+- macOS 上先 `nvm use`、`node scripts/version-lockstep.mjs --check`，再分别对 Companion 和扩展执行 `npm run build`。用 `uv run --no-project --with playwright playwright install chromium` 准备 Chromium。仓库根目录执行 `uv run --no-project --with playwright python scripts/tests/background-window.py`。可追加一组场景名，例如 `switch reconnect takeover`。
+
+| 场景 | 核对结果 |
+| --- | --- |
+| `draft draft-edit draft-rejected` | 发送回执延迟期间切换对话，保留各自的草稿。 |
+| `otp label authorize challenge-consent split-zh split-en spans wide two-step step-zh code-pin` | 启动时的中英文验证页不进入模型，中途出现提示则转交用户。普通折扣码仍可见。 |
+| `form-action cross-submit proxy-submit proxy-child nested-submit` | 同名字段、标签和按钮内部角色不能更改实际提交目标。 |
+| `owner-input owner-area owner-select owner-button owner-style owner-override` | 登录表单位于控件外，或自身没有可见边框，仍应在模型调用前转交。 |
+| `auth-hidden auth-alias auth-alt auth-role auth-ref auth-button` | 页面通过隐藏的引用、图片替代文字、命名属性或说明标注验证与授权。网页交由用户接管，模型请求数为零。 |
+| `name-hidden name-alias name-alternative name-role name-generated` | 网页改变不在短标签里的字段名称，包含通过 CSS 呈现的文字。已输入后不再派发变更事件。 |
+| `label-wrapped label-aria label-second label-aria-second label-select label-description` | 网页只改包裹标签、引用文字或多个关联标签中的一个，仍须在 `input` 后停下。仅更新剩余字数的描述则照常完成。 |
+| `owner-save owner-cross owner-password owner-change owner-disabled owner-retarget` | 允许关联普通同站表单，拒绝跨站或含密码的表单。输入时改绑登录表单、改为按钮或上级容器被禁用，均不再派发 `change` 事件。 |
+| `option-group option-list option-hidden-group option-hidden-style` | 折叠下拉框与展开列表均能选中正常分组选项。隐藏选项或分组时，原选择保留，无输入事件。 |
+| `option-changed option-rebuilt option-disabled option-hidden-late option-retarget option-ambiguous` | 输入后改名、替换选项、禁用分组、隐藏选项、修改字段用途或出现重名项，拒绝继续派发 `change`，不向模型报告成功。 |
+| `deny stop-pending revoke-pending` | 等待开窗确认时拒绝、停止或移除开窗权限。确认消失，零开窗、零模型调用。另在 `task-window-1105` 验证迟到批准无法写入配置、无关确认保留、正常记住站点后任务继续。 |
+| `offscreen clipped covered veil nested-veil generated translated scaled offset` | 裁切、遮挡、移出视口或覆盖定位伪元素时，目标按钮无事件。局部装饰不应阻挡远处普通控件。 |
+| `late-stop late-reconnect late-whitelist` | 在网页隔离环境内暂缓交付已批准的写入许可。停止、断线或收紧工具权限后再交付，输入框保持空白。 |
+
+复验 macOS 安装包时，把解出的应用路径作为 `--app /path/to/CMspark.app` 传给 `background-window.py`。这会先核对应用签名，随后使用包内的 Node、服务与扩展。若本机已启动桌面端，协议与协作脚本 `scripts/tests/packaged-panel.py` 可加 `--private-port` 运行。默认仍要求生产端口空闲。
+
+脚本使用临时 Chrome 配置和本机回环地址。只在临时扩展副本内替换本机服务端口。它运行构建产物、受限的 Companion 子进程、合成网页和返回指定工具调用的 SSE 服务。Playwright 关闭测试框架的焦点模拟，逐次检查浏览器焦点、活动标签、文本、光标与模型收到的内容。此项不覆盖系统窗口管理器、任意网站和真实模型决策。
+
 ## 模型、语音、协作和 ACP（#1100–#1103）
 
 使用 `nvm use` 选择仓库运行时，在 Companion 与扩展各自执行 `npm ci`、`npm run build` 和 `npm test`。通过下列入口定位回归。

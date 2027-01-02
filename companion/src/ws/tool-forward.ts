@@ -9,6 +9,7 @@ import { withoutToolReply } from "../tool/delivery-outcome"
 // applyConnectionCloseGracePeriod (ws/lifecycle) uses pendingToolCalls from here.
 // L2/cookie/URL/image gates → tool/*; companion → companion-dispatch; MCP → mcp/dispatch.
 
+import { randomUUID } from "node:crypto"
 import { WebSocket } from "ws"
 import { logger } from "../logger"
 import type { ThreadManager } from "../threads/thread-manager"
@@ -69,6 +70,8 @@ export type PendingToolCall = {
   thread_id?: string
   tabId?: number
   tool_name?: string
+  /** Original call ID for transcript snapshots. The map key is private to the transport. */
+  modelCallId?: string
   /**
    * Caller promise already failed. Late tool.result must not re-enter
    * finishAndResolve. The entry stays until delete + settle or hard_max.
@@ -81,10 +84,19 @@ export type PendingToolCall = {
   originWs?: WebSocket
 }
 
-// Pending tool execution promises: toolCallId → { resolve, reject, timer }
+// Pending tool execution promises: dispatchId → { resolve, reject, timer }
 // Exported for integration tests (audit item 6) so tests can inspect timer cleanup
 // and double-resolution behavior. Production code uses the Map directly.
 export const pendingToolCalls = new Map<string, PendingToolCall>()
+
+// Model IDs are local to a response. They can repeat across threads, after
+// cancellation and even within one conversation. Every background dispatch
+// gets an independent ID, including when it is first to arrive. Reserve the
+// prefix on both paths. Preserve ordinary recovery IDs unless they collide.
+function dispatchIdFor(callId: string, background = false) {
+  return background || callId.startsWith("cm-wire-") || pendingToolCalls.has(callId)
+    ? "cm-wire-" + randomUUID() : callId
+}
 
 /** Snapshot DTO: names/ids only — never args, originWs, or confirm nonce. */
 export function listPendingToolsForThread(
@@ -95,7 +107,7 @@ export function listPendingToolsForThread(
   for (const [id, pending] of pendingToolCalls) {
     if (pending.thread_id !== threadId) continue
     out.push({
-      tool_call_id: id,
+      tool_call_id: pending.modelCallId ?? id,
       tool_name: pending.tool_name || "",
       status: "running",
     })
@@ -223,13 +235,14 @@ export function dispatchToExtension(
   ws: WebSocket,
   meta?: { threadId?: string; tabId?: number; trackTimeoutInFlight?: boolean; taskContext?: { thread_id: string; execution_id: string } },
 ): Promise<{ success: boolean; data?: any; error?: string }> {
+  const dispatchId = dispatchIdFor(toolCallId)
   return new Promise((resolve) => {
     let settled = false
     const finish = (result: { success: boolean; data?: any; error?: string }) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
-      pendingToolCalls.delete(toolCallId)
+      pendingToolCalls.delete(dispatchId)
       resolve(result)
     }
     const tabId = typeof meta?.tabId === "number"
@@ -243,7 +256,7 @@ export function dispatchToExtension(
       // Tombstone only for a per-call mutation hold. Outbound and calls
       // without a hold keep today's delete. The caller logs tool.finish.
       if (meta?.trackTimeoutInFlight) {
-        const pending = pendingToolCalls.get(toolCallId)
+        const pending = pendingToolCalls.get(dispatchId)
         if (pending) pending.timedOutInFlight = true
         if (settled) return
         settled = true
@@ -253,7 +266,8 @@ export function dispatchToExtension(
       }
       finish(result)
     }, TOOL_EXECUTION_TIMEOUT_MS)
-    pendingToolCalls.set(toolCallId, {
+    pendingToolCalls.set(dispatchId, {
+      modelCallId: toolCallId,
       resolve: finish as any,
       reject: finish as any,
       timer,
@@ -269,7 +283,7 @@ export function dispatchToExtension(
       return
     }
     try {
-      ws.send(JSON.stringify({ type: "tool.execute", tool_call_id: toolCallId, tool_name: toolName, params,
+      ws.send(JSON.stringify({ type: "tool.execute", tool_call_id: dispatchId, tool_name: toolName, params,
         ...(meta?.taskContext ? { task_context: meta.taskContext } : {}) }))
     } catch (err: any) {
       const result = { success: false, error: `WebSocket send failed: ${err.message || String(err)}` }
@@ -292,7 +306,7 @@ export type ForwardToolToExtensionCtx = {
   /** Server-derived metadata, never recovered from model parameters. */
   locatorScope?: { scope_id: string; thread_id: string }
   /** Authenticated Chat/run identity, separate from model parameters. */
-  taskContext?: { thread_id: string; execution_id: string }
+  taskContext?: { thread_id: string; execution_id: string; task_window?: string }
   startedAt: number
   /** True when pregate incremented mutationHolds for this call. */
   mutationHold?: boolean
@@ -324,6 +338,7 @@ export async function forwardToolToExtension(ctx: ForwardToolToExtensionCtx): Pr
   } = ctx
   const { getTabUrlCache, refreshTabUrlCache, getThreadManager } = requireRt()
 
+  const dispatchId = dispatchIdFor(toolCallId, ctx.taskContext?.task_window !== undefined)
   return new Promise((resolve, reject) => {
     let settled = false
     const finishAndResolve = (result: any) => {
@@ -431,7 +446,7 @@ export async function forwardToolToExtension(ctx: ForwardToolToExtensionCtx): Pr
       logger.warn("tool.timeout", { tool_call_id: toolCallId, tool_name: toolName, timeout_ms: dispatchTimeoutMs })
       const outbound = typeof actingThreadId === "string" && actingThreadId.startsWith("outbound_mcp:")
       if (mutationHold && !outbound) {
-        const pending = pendingToolCalls.get(toolCallId)
+        const pending = pendingToolCalls.get(dispatchId)
         if (pending) pending.timedOutInFlight = true
         if (settled) return
         settled = true
@@ -440,11 +455,12 @@ export async function forwardToolToExtension(ctx: ForwardToolToExtensionCtx): Pr
         resolve(result)
         return
       }
-      pendingToolCalls.delete(toolCallId)
+      pendingToolCalls.delete(dispatchId)
       finishAndResolve(result)
     }, dispatchTimeoutMs)
 
-    pendingToolCalls.set(toolCallId, {
+    pendingToolCalls.set(dispatchId, {
+      modelCallId: toolCallId,
       resolve: finishAndResolve,
       reject,
       timer,
@@ -458,7 +474,7 @@ export async function forwardToolToExtension(ctx: ForwardToolToExtensionCtx): Pr
       try {
         ws.send(JSON.stringify({
           type: "tool.execute",
-          tool_call_id: toolCallId,
+          tool_call_id: dispatchId,
           tool_name: toolName,
           params: finalParams,
           ...(locatorScope ? { locator_scope: { scope_id: locatorScope.scope_id, thread_id: locatorScope.thread_id } } : {}),
@@ -466,14 +482,14 @@ export async function forwardToolToExtension(ctx: ForwardToolToExtensionCtx): Pr
         }))
       } catch (err: any) {
         clearTimeout(timer)
-        pendingToolCalls.delete(toolCallId)
+        pendingToolCalls.delete(dispatchId)
         const result = { success: false, error: `WebSocket send failed: ${err.message || String(err)}` }
         logger.error("tool.dispatch_failed", { tool_call_id: toolCallId, tool_name: toolName, error: err.message || String(err) })
         finishAndResolve(result)
       }
     } else {
       clearTimeout(timer)
-      pendingToolCalls.delete(toolCallId)
+      pendingToolCalls.delete(dispatchId)
       const result = { success: false, error: "WebSocket not connected" }
       logger.warn("tool.dispatch_failed", { tool_call_id: toolCallId, tool_name: toolName, error: result.error })
       finishAndResolve(result)

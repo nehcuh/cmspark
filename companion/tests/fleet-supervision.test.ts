@@ -39,12 +39,21 @@ test("finished/failed workers are actually collected once per terminal version, 
   assert.equal((await superviseFleet(opts))[0].status, "completed")
 })
 
-test("queued/live worker is awaited without a model poll; collection happens after actual end", async () => {
+test("queued/live worker is awaited without a model poll; collection happens after actual end", async t => {
   const { tm, w, calls, opts } = fleet()
+  // Advance the worker and supervisor clocks together. A process descheduled
+  // for the full 100 ms budget can otherwise time out before its 10 ms timer.
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() })
   let active = true; let waits = 0
-  const timer = setTimeout(() => { tm.update(w.id, { last_run_ended_at: "done", last_run_terminal: null }); active = false }, 10)
-  const result = await superviseFleet({ ...opts, isActive: () => active, onWait: () => { waits++; assert.equal(calls.length, 0) } })
-  clearTimeout(timer)
+  setTimeout(() => { tm.update(w.id, { last_run_ended_at: "done", last_run_terminal: null }); active = false }, 10)
+  const pending = superviseFleet({ ...opts, isActive: () => active, onWait: () => { waits++; assert.equal(calls.length, 0) } })
+  for (let tick = 0; tick < 10; tick++) {
+    assert.deepEqual(calls, [])
+    t.mock.timers.tick(1)
+    await Promise.resolve()
+  }
+  assert.equal(active, false)
+  const result = await pending
   assert.equal(waits, 1)
   assert.equal(result[0].status, "completed")
   assert.deepEqual(calls, [w.id])

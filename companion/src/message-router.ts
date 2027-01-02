@@ -1,3 +1,5 @@
+import { hasTaskWindow, stopTaskWindow, taskWindowAvailable, taskWindowNonce, taskWindowReceipt, TaskWindowTurn,
+  TASK_WINDOW_ERROR, validTaskWindowTurn } from "./llm/task-window"
 import { clientThreadFrame } from "./threads/client-view"
 import { armDesktopMaximum, desktopMaximumStatus, hasDesktopMaximum, reviewDesktopMaximum, revokeDesktopMaximum } from "./computer/desktop-maximum"
 import {
@@ -1004,17 +1006,24 @@ export async function handleMessage(
   session?: SessionCallbacks,
 ): Promise<any> {
   const releaseAdmission = beginProjectRunAdmission(msg?.type, msg?.thread_id)
+  const windowResult = msg?.type === "chat.create" && taskWindowNonce(msg.task_window?.nonce)
+    ? taskWindowReceipt(msg.thread_id, msg.task_window.nonce, session) : undefined
   try {
-    const result = await dispatchMessage(msg, services, session)
+    const result = await dispatchMessage(msg, services, session, windowResult)
     // Committed project mutations carry their authoritative result; do not re-read after commit.
     return clientThreadFrame(msg.type?.startsWith("project.") || msg.type === "thread.project.set" ? result : projectReplyProjection(services.threadManager, result))
-  } finally { releaseAdmission() }
+  } finally {
+    releaseAdmission()
+    // Early admission refusals must also retire the worker's pending request.
+    windowResult?.close(windowResult.completed)
+  }
 }
 
 async function dispatchMessage(
   msg: any,
   services: Services,
   session?: SessionCallbacks,
+  windowResult?: ReturnType<typeof taskWindowReceipt>,
 ): Promise<any> {
   const { type, ...rest } = msg
   // S20: lifecycle stamped this from auth; never forward a client-spoofable field to LLM.
@@ -1022,6 +1031,11 @@ async function dispatchMessage(
   stripCmsparkSurface(msg)
   const { threadManager, skillEngine, historyStore } = services
 
+  if (hasTaskWindow(rest.thread_id) && ["chat.create", "chat.steer", "chat.regenerate", "file.upload"].includes(type)) {
+    return { type: "error", thread_id: rest.thread_id, error: "请先停止后台窗口任务，或等待本轮完成。" }
+  }
+  if (rest.task_window !== undefined && type !== "chat.create" ||
+      rest.task_window_nonce !== undefined && type !== "chat.abort") return { type: "error", error: TASK_WINDOW_ERROR }
   switch (type) {
     case "activity.state":
     case "activity.apps":
@@ -1110,6 +1124,11 @@ async function dispatchMessage(
     case "chat.create": {
       if (session?.nativeDialog && !session.nativeDialog.current()) return { type: "chat.error", thread_id: rest.thread_id, error: "DESKTOP_SESSION_STALE" }
       if (!session) return { type: "error", error: "No session" }
+      const background = rest.task_window !== undefined
+      if (background && (!validTaskWindowTurn(rest) || !taskWindowAvailable(rest.thread_id, threadManager, session) ||
+          isThreadRunActiveOrQueued(rest.thread_id) || peekNextRunCount(rest.thread_id) > 0)) {
+        return { type: "chat.error", thread_id: rest.thread_id, error: "后台窗口需要空闲的普通对话、当前扩展连接和打开及读取页面的权限。" }
+      }
       // Dual-review residual: do not run LLM against soft-deleted / paused threads
       {
         const thrGate = gateChatThread(services.threadManager, rest.thread_id, "chat")
@@ -1125,7 +1144,7 @@ async function dispatchMessage(
       // approval) lives in thread.execution_policy.set; the suggestion-card
       // click arrives as task_loop.arm. A plain chatCreate NEVER arms the
       // loop — unactivated === zero behavior change (red line).
-      if (rest.enqueue !== true && typeof rest.message === "string" && rest.message.trim()) {
+      if (!background && rest.enqueue !== true && typeof rest.message === "string" && rest.message.trim()) {
         try {
           const loopKernel = await import("./loop/loop-kernel")
           if (session.nativeDialog && !session.nativeDialog.current()) return { type: "chat.error", thread_id: rest.thread_id, error: "DESKTOP_SESSION_STALE" }
@@ -1238,6 +1257,7 @@ async function dispatchMessage(
             message_id: written.id,
             client_message_id: submissionId,
             content: written.content,
+            ...(written.background_window ? { background_window: true } : {}),
             ...(written.attachments ? { attachments: written.attachments } : {}),
             ...(written.files ? { files: written.files } : {}),
           })
@@ -1263,6 +1283,9 @@ async function dispatchMessage(
       const { generation: myGeneration, controller } = claimThreadRun(rest.thread_id, session.panelId)
       const nativeOwner = session.nativeDialog
       const nativeRunCurrent = () => ownsThreadRun(rest.thread_id, controller) && isCurrentRunGeneration(rest.thread_id, myGeneration)
+      const taskWindow = background
+        ? new TaskWindowTurn(rest.task_window, rest.thread_id, threadManager, session, controller, nativeRunCurrent, windowResult?.close)
+        : undefined
       let nativeStopCleanup: Promise<void> | undefined
       const stopNativeRun = () => {
         if (!nativeRunCurrent() || nativeStopCleanup) return false
@@ -1299,6 +1322,7 @@ async function dispatchMessage(
       if (nativeOwner && !nativeOwner.current()) { stopNativeRun(); await nativeStopCleanup; reconcileSubmission(); return { type: "chat.error", thread_id: rest.thread_id, error: "DESKTOP_SESSION_STALE" } }
       const loopGate = tryAcquireMultiAgentLlmLoop(threadForLlmCap, rest.thread_id)
       if (!loopGate.ok) {
+        taskWindow?.finish()
         // Release the slot we just claimed
         releaseRunController(rest.thread_id, controller)
         reconcileSubmission()
@@ -1321,7 +1345,8 @@ async function dispatchMessage(
       try {
         assertNativeCurrent()
         // `/技能` pin before resolve so this turn is already manual (no matchSkills union).
-        applySlashSkillPin(rest.thread_id, rest.message, services, session)
+        taskWindow?.assertCurrent()
+        if (!taskWindow) applySlashSkillPin(rest.thread_id, rest.message, services, session)
         // Get thread to determine skill and knowledge selection modes
         const thread = services.threadManager.get(rest.thread_id)
         const skillMode = thread?.skill_selection_mode || "auto"
@@ -1368,6 +1393,7 @@ async function dispatchMessage(
           ...(session?.appsOwnerCurrent && session?.isCurrentSession && session?.requestConfirmation && !session?.nativeDialog ? {
             desktopVisionOwner: () => session?.appsOwnerCurrent?.() === true && session?.isCurrentSession?.() === true,
           } : {}),
+          ...(taskWindow ? { taskWindow, assertCurrentRun: taskWindow.assertCurrent } : {}),
           ...(nativeOwner ? { assertCurrentRun: assertNativeCurrent } : {}),
           ...(nativeOwner?.browserTarget ? { nativeBrowserTarget: nativeOwner.browserTarget } : {}),
           threadId: rest.thread_id,
@@ -1403,7 +1429,7 @@ async function dispatchMessage(
           hostname: currentHostname,
           siteContextTabId: rest.context_tab_id,
           contextSelection: { kind: "thread", skillMode, knowledgeMode, extraSkillIds: rest.skill_ids || [], cachedMatchedSkillIds: turnSkills.cachedMatchedIds, chat: rest.chat_context },
-          resolveSiteTarget: (tabId, signal) => resolveBrowserSiteTarget(session.executeTool, rest.thread_id, tabId, signal),
+          resolveSiteTarget: taskWindow ? undefined : (tabId, signal) => resolveBrowserSiteTarget(session.executeTool, rest.thread_id, tabId, signal),
           runStats,
         })
       } catch (e: any) {
@@ -1424,12 +1450,16 @@ async function dispatchMessage(
           }
         }
       } finally {
+        if (windowResult && taskWindow) windowResult.completed = runStats.terminal === null && taskWindow.current()
+        taskWindow?.finish()
         if (nativeStopCleanup) await nativeStopCleanup
         // SEC-D generation CAS: predecessor must not free successor controller/gate
         finishThreadRun(rest.thread_id, myGeneration, controller)
         // Whatever ended this turn, an id without a row must stay sendable.
         reconcileSubmission()
       }
+      // A background permission lasts exactly one turn, never a loop/drain.
+      if (taskWindow) return null
       // Only the generation that still owns the thread may drain nextRun.
       // A superseded/aborted predecessor must not steal the queue and
       // chat.create the successor (that reintroduces supersede). Gates are
@@ -2136,6 +2166,10 @@ async function dispatchMessage(
     }
 
     case "chat.abort": {
+      if (rest.task_window_nonce !== undefined) {
+        const stopped = stopTaskWindow(rest.thread_id, rest.task_window_nonce, session)
+        return { type: "task.window.stopped", thread_id: rest.thread_id, nonce: rest.task_window_nonce, stopped }
+      }
       const report = await stopThreadWork(rest.thread_id, {
         threadManager: services.threadManager,
         reason: "chat.abort",
@@ -2263,6 +2297,8 @@ async function dispatchMessage(
         return { type: "error", error: "Can only regenerate user or assistant messages" }
       }
 
+      if (userMsg?.background_window) return { type: "chat.error", thread_id,
+        error: "此消息使用过后台窗口。请新建一条消息并重新选择目标网页。" }
       // P0 CORR-05: abort + drain FIRST, then mutate/truncate tape (no orphan write-back)
       const { generation: myGeneration, controller, previous: existing } = claimThreadRun(thread_id, session?.panelId)
       if (existing) {

@@ -277,3 +277,33 @@ test("q1 serialization completes before the final actual-socket fence", () => {
   const replacement = MockWebSocket.instances.at(-1)!; replacement.simulateOpen(); replacement.simulateMessage({ type: "auth.ok" })
   assert.equal(replacement.sent.length, 0, "reconnect cannot replay the refused operation")
 })
+
+test("background window requests require the authenticated capability and never replay across reconnect", () => {
+  installGlobals()
+  const { client } = makeClient()
+  client.connect()
+  const first = MockWebSocket.instances[0]!
+  first.simulateOpen()
+  const start = { type: "chat.create", task_window: { nonce: "owned" } }
+  const stop = { type: "chat.abort", task_window_nonce: "owned" }
+  assert.equal(client.send(start), false)
+  assert.equal(client.send(stop), false)
+  assert.equal(client.getDiag().pending, 0)
+  first.simulateMessage({ type: "auth.ok", chat_context_controls: 1 })
+  assert.equal(client.supportsTaskWindows(), false)
+  assert.equal(client.send(start), false)
+  client.forceReconnect()
+  const next = MockWebSocket.instances.at(-1)!
+  next.simulateOpen()
+  next.simulateMessage({ type: "auth.ok", chat_context_controls: 1, task_windows: 1 })
+  assert.equal(client.supportsTaskWindows(), true)
+  assert.equal(client.send(start), true)
+  assert.equal(client.send(stop), true)
+  const current = client.desktopBrowserConnectionCurrent()
+  assert.equal(current(), true)
+  client.forceReconnect()
+  assert.equal(current(), false)
+  assert.equal(client.supportsTaskWindows(), false)
+  assert.equal(client.send(start), false)
+  assert.equal(client.getDiag().pending, 0)
+})

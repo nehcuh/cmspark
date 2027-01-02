@@ -49,9 +49,11 @@ export {
 export function FocusBand({
   capabilityLevel,
   confirmationInPanel = false,
+  backgroundWindow = false,
 }: {
   capabilityLevel: CapabilityLevel
   confirmationInPanel?: boolean
+  backgroundWindow?: boolean
 }) {
   const { state, dispatch } = useAgentStore()
   const scoped = useScopedRunBusy()
@@ -77,7 +79,7 @@ export function FocusBand({
       fresh: fleetFresh,
       llmActive: scoped.llmActive,
     })
-  const isBrowserContext = capabilityLevel === "browser"
+  const isBrowserContext = !backgroundWindow && capabilityLevel === "browser"
   // #au4dch ST-4: long tools must surface in FocusBand (not only chat footer).
   const runningTools = collectRunningTools(state.messages)
   const hasThreadTools = runningTools.length > 0

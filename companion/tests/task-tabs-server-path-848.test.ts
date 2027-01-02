@@ -43,7 +43,7 @@ function fixture() {
     getConfigDir: () => root, captureLocalPageResult, resolveEffectiveExecutionPolicy,
   }
   const factory = vm.runInNewContext(source + ";createToolExecutor", context)
-  return { root, parent, worker, sent, execution, context, executor: factory(ws), scope: { kind: "chat" as const, threadId: "worker" },
+  return { root, parent, worker, sent, execution, context, ws, executor: factory(ws), scope: { kind: "chat" as const, threadId: "worker" },
     forwarded: () => forwarded, duringDispatch: (fn: () => void) => { duringDispatch = fn }, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) }
 }
 
@@ -108,6 +108,41 @@ test("worker page capture respects inherited plan mode both before and during ex
       assert.equal(result.data.evidence_capture.capture_status, "skipped", timing)
       assert.equal(result.data.evidence_capture.reason, "PLAN_READONLY", timing)
       assert.equal(new EvidenceStore(f.root, f.scope).read().observations.length, 0, timing)
+    } finally { f.cleanup() }
+  }
+})
+
+test("#1105 actual dispatch rechecks authorization after approval, at peer selection and after return", async () => {
+  for (const change of ["same", "early", "permission", "different peer", "in flight", "lost context"]) {
+    const f = fixture()
+    try {
+      // This double verifies the integration points. The actual turn and
+      // ordinary-thread eligibility are exercised in task-window-1105.
+      let current = change !== "early"
+      const taskWindow = {
+        nonce: "cc54478a-24f3-494e-be33-0864047b87ab",
+        permits: (peer: unknown, id: string, exec: string, tool: string, args: any) => current &&
+          peer === f.ws && id === f.scope.threadId && exec === f.execution && tool === "click" && args.tabId === 7,
+      }
+      if (change === "permission") f.context.runL2ToolAdmission = async (x: any) => {
+        current = false
+        return { ok: true, finalParams: x.finalParams }
+      }
+      if (change === "different peer") f.context.forwardL1OrUnavailable = async (ctx: any) =>
+        ctx.forward({ ws: { readyState: 1 } })
+      if (change === "in flight") f.duringDispatch(() => { current = false })
+      const result = await f.executor("request", "click", { tabId: 7, selector: "button" }, undefined, {
+        taskWindow, evidenceScope: change === "lost context" ? undefined : f.scope,
+      })
+      assert.equal(result.success, change === "same", change)
+      const sent = change === "same" || change === "in flight"
+      assert.equal(f.forwarded().length, sent ? 1 : 0, change)
+      if (sent) {
+        const frame = f.forwarded()[0]
+        assert.deepEqual({ ...frame.taskContext }, { thread_id: f.scope.threadId, execution_id: f.execution,
+          task_window: taskWindow.nonce })
+        assert.equal(JSON.stringify(frame.finalParams).includes(taskWindow.nonce), false)
+      }
     } finally { f.cleanup() }
   }
 })

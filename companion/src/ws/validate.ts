@@ -1,6 +1,7 @@
 import { validReviewRequest } from "../orchestrator/fleet-review"
 import { isSttModelId } from "../voice/local-stt-models"
 import { validMiniTranslationRequest } from "../mini/translation-contract"
+import { taskWindowNonce, validTaskWindowTurn } from "../llm/task-window"
 import { validChatContext } from "../llm/chat-context"
 import { validCockpitIdleRequest } from "./cockpit-idle"
 import { validCockpitBridgeMessage } from "./cockpit-native-bridge"
@@ -144,6 +145,10 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
     return { valid: false, error: "Invalid chat_context selection" }
   }
 
+  if ((msg.task_window !== undefined && (msg.type !== "chat.create" || !validTaskWindowTurn(msg))) ||
+      (msg.task_window_nonce !== undefined && (msg.type !== "chat.abort" || !taskWindowNonce(msg.task_window_nonce)))) {
+    return { valid: false, error: "Invalid background window request" }
+  }
   // Known message types with required field validation
   const visualSchema = (m: any): WsValidationResult => validVisualMessage(m, rawBytes)
     ? { valid: true } : { valid: false, error: "Invalid meeting visual request" }

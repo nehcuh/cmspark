@@ -1188,6 +1188,7 @@ export async function startServer(options: { onShutdown?: () => void } = {}) {
                   negotiated_protocol_version: nego.negotiated,
                   file_upload_parts: 1,
                   chat_context_controls: 1,
+                  task_windows: 1,
                   ...(st.origin === TRAY_WS_ORIGIN && { extension_connected: hasAuthenticatedExtensionPeer() }),
                 }),
               )
