@@ -403,8 +403,13 @@ async function handleAcpWsMessageInternal(
     }
     const session = proposed.session
     const replyId = prompt ? parentId : session.session_id
-    const ownsProposal = () => currentOwner(ctx, session.thread_id, session.workspace_root,
-      trackedStart || session.continuation === "resume" || msg.continuation !== undefined)
+    // Legacy direct clients can propose an explicit path on an unbound
+    // thread. Selecting a stored offer in the live router always rechecks it.
+    const bound = ctx.getWorkspaceRoot?.(session.thread_id)
+    const requireProject = trackedStart || session.continuation === "resume" || msg.continuation !== undefined ||
+      !!ctx.hasThread && (!!bound || msg.session_id !== undefined)
+    const ownsProposal = () => currentOwner(ctx, session.thread_id, session.workspace_root, requireProject) &&
+      (!ctx.hasThread || ctx.getWorkspaceRoot?.(session.thread_id) === bound)
     // Retire only the new offer owned by this click. A selected offer belongs to
     // its original proposer and must remain reviewable if admission is refused.
     const releaseNewOffer = () => {
@@ -509,7 +514,7 @@ async function handleAcpWsMessageInternal(
     if (!ownsPatch()) return { type: "error", error: "项目或会话已变化，请重新核对修改。" }
     const allowDelete = msg.allow_delete === true
     const review = acpPatchReview(session, msg.paths, allowDelete)
-    if (!review) return { type: "error", error: "无法完整预览修改。请确认任务已完成，文件选择有效且补丁不超过 256 KiB。" }
+    if (!review) return { type: "error", error: "无法完整核对补丁。请检查项目文件是否与修改前一致、选择是否有效，以及预览是否超过 256 KiB。" }
     const approved = await confirmOrDeny(ctx, {
       toolName: "acp_apply_diff",
       dangerousApis: ["acp_apply_diff"],
@@ -527,6 +532,7 @@ async function handleAcpWsMessageInternal(
     const r = mgr.applyPendingDiffs(sid, {
       paths: review.paths,
       allowDelete,
+      snapshot: review.diskSnapshot,
     })
     if (ctx.broadcast) {
       ctx.broadcast({

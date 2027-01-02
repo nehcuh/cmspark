@@ -1,4 +1,4 @@
-// Pure confirm-dialog code strings for ACP start / apply (unit-testable).
+// ACP confirmation copy and private, request-scoped review snapshots.
 
 export function formatAcpStartConfirmCode(opts: {
   agentLabel: string
@@ -78,11 +78,14 @@ export function acpPatchReview(
     ...files.map(file => `\n${file.isDelete ? allowDelete ? "删除" : "跳过删除" : file.isNew ? "新增" : "修改"} ${JSON.stringify(file.relPath)}\n${file.hunk}`),
   ].join("\n")
   if (Buffer.byteLength(preview) > 256 * 1024) return
+  const { patchSnapshot } = require("./diff-apply") as typeof import("./diff-apply")
+  const diskSnapshot = patchSnapshot(session.workspace_root, files, allowDelete)
+  if (!diskSnapshot) return
   // Include the parsed hunks and reconstructed contents used at write time,
   // even if the display string did not change while the dialog was open.
   const snapshot = JSON.stringify([session.session_id, session.thread_id, session.workspace_root,
-    session.agent_id, session.mode, allowDelete, files])
-  return { preview, paths, snapshot }
+    session.agent_id, session.mode, allowDelete, files, diskSnapshot])
+  return { preview, paths, snapshot, diskSnapshot }
 }
 
 /** The private snapshot never leaves this confirmation. Include the effective

@@ -108,6 +108,7 @@ function invalidSecurityTokenResult(error: string): {
  *     via sendConfirmation is the sole remaining user gate and IS required.
  */
 export interface CompanionToolExecOptions {
+  acpApproval?: import("./l2-admission").AcpApproval
   /** Private same-auth-socket chat closure; never a tool field. */
   readTerminalTail?: (id: string) => import("../pty/tail").TerminalTailResult
 
@@ -623,6 +624,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
         String(params.security_token),
         "acp_start_session",
         params,
+        execOpts?.acpApproval?.scope,
       )
       if (!startOk) {
         return invalidSecurityTokenResult("Invalid or expired security token for acp_start_session")
@@ -632,9 +634,17 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       const { getAcpManager } = await import("../acp")
       const sessionOwner = getAcpManager().getSession(sid)
       if (sessionOwner && sessionOwner.thread_id !== (params.__thread_id || params._thread_id)) return { success: false, error: "ACP session is not owned by this thread", error_code: "ACP_OWNER_MISMATCH" }
-      const role = threadManager.get(String(params.__thread_id || params._thread_id || ""))?.agent_role
-      if (role === "worker" || role === "orchestrator") return { success: false, error: "acp: worker/orchestrator threads cannot start ACP sessions" }
-      const r = await getAcpManager().start(sid, { admitted: false, requestConfirmation: execOpts?.sendConfirmation })
+      const ownerId = String(params.__thread_id || params._thread_id || "")
+      const owner = threadManager.get(ownerId)
+      if (owner?.agent_role === "worker" || owner?.agent_role === "orchestrator") return { success: false, error: "acp: worker/orchestrator threads cannot start ACP sessions" }
+      const binding = owner?.workspace_root, created = owner?.created_at
+      const ownsWorkspace = execOpts?.acpApproval?.ownsWorkspace ?? (() => {
+        const current = threadManager.get(ownerId)
+        return !!current && !current.trashed_at && current.created_at === created && current.workspace_root === binding &&
+          current.agent_role !== "worker" && current.agent_role !== "orchestrator" && getAcpManager().getSession(sid) === sessionOwner
+      })
+      if (execOpts?.acpApproval && !execOpts.acpApproval.current()) return { success: false, error: "编程任务或项目已变化，请重新核对。" }
+      const r = await getAcpManager().start(sid, { admitted: false, requestConfirmation: execOpts?.sendConfirmation, ownsWorkspace })
       if (!r.ok) {
         if (r.error_code === "ACP_CONCURRENCY_LIMIT") {
           return { success: false, error: r.error, error_code: r.error_code, data: r.data }
@@ -739,6 +749,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
         String(params.security_token),
         "acp_apply_diff",
         params,
+        execOpts?.acpApproval?.scope,
       )
       if (!applyTok) {
         return invalidSecurityTokenResult("Invalid or expired security token for acp_apply_diff")
@@ -749,9 +760,11 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       const sessionOwner = getAcpManager().getSession(sid)
       if (sessionOwner && sessionOwner.thread_id !== (params.__thread_id || params._thread_id)) return { success: false, error: "ACP session is not owned by this thread", error_code: "ACP_OWNER_MISMATCH" }
       const paths = Array.isArray(params.paths) ? params.paths.map(String) : undefined
+      if (execOpts?.acpApproval && !execOpts.acpApproval.current()) return { success: false, error: "项目或补丁已变化，请重新核对。" }
       const r = getAcpManager().applyPendingDiffs(sid, {
         paths,
         allowDelete: params.allow_delete === true,
+        snapshot: execOpts?.acpApproval?.diskSnapshot,
       })
       if (!r.ok && r.error) return r.error === "unknown session"
         ? acpSessionLookupFailure(params, sid) : { success: false, error: r.error, data: r }

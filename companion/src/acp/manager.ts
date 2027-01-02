@@ -969,6 +969,8 @@ export class AcpManager {
     | { ok: true; session: AcpSessionRecord }
     | Extract<ReturnType<AcpManager["propose"]>, { ok: false }>
   > {
+    const stillOwnsWorkspace = () => !admission?.ownsWorkspace || admission.ownsWorkspace()
+    if (!stillOwnsWorkspace()) return { ok: false, error: "项目或会话已变化，请重新核对。" }
     const admissionCheck = this.checkStartAdmission(sessionId)
     if (!admissionCheck.ok) {
       const denied = this.sessions.get(sessionId)
@@ -1014,7 +1016,7 @@ export class AcpManager {
     })
 
     // Event observers may synchronously shut down/cancel during starting….
-    if (this.shuttingDown || session.mode_c_open_cancelled || !this.nativeCurrent(session)) {
+    if (this.shuttingDown || session.mode_c_open_cancelled || !this.nativeCurrent(session) || !stillOwnsWorkspace()) {
       this.releaseExecutionClaim(session)
       if (this.nativeBindings.has(session) && !this.terminalEmitted.has(session)) {
         this.cancelOwned(sessionId)
@@ -1045,7 +1047,7 @@ export class AcpManager {
         this.startupPreparations.delete(sessionId)
         this.noteHistory(session)
       }
-      if (this.shuttingDown || session.mode_c_open_cancelled || !this.nativeCurrent(session)) {
+      if (this.shuttingDown || session.mode_c_open_cancelled || !this.nativeCurrent(session) || !stillOwnsWorkspace()) {
         this.releaseExecutionClaim(session)
         if (this.nativeBindings.has(session) && !this.terminalEmitted.has(session)) {
           this.cancelOwned(sessionId)
@@ -1099,7 +1101,7 @@ export class AcpManager {
             }
             const isCurrent = () => session.state === "running" && !session.mode_c_open_cancelled &&
               this.sessions.get(sessionId) === session && getConfig().acp?.enabled &&
-              (!admission?.ownsWorkspace || admission.ownsWorkspace())
+              stillOwnsWorkspace()
             if (!isCurrent()) return "deny"
             const preview = `编程助手「${session.agent_id}」请求权限\nsession=${sessionId}\n${title}\n${detail || ""}`
             const ok = admission
@@ -1540,7 +1542,7 @@ export class AcpManager {
    */
   applyPendingDiffs(
     sessionId: string,
-    opts: { paths?: string[]; allowDelete?: boolean } = {},
+    opts: { paths?: string[]; allowDelete?: boolean; snapshot?: string } = {},
   ): {
     ok: boolean
     applied: string[]
@@ -1562,18 +1564,10 @@ export class AcpManager {
     if (!files.length) {
       return { ok: false, applied: [], skipped: [], error: "no pending diffs" }
     }
-    const r = applyParsedDiffs(
-      session.workspace_root,
-      files.map((f) => ({
-        relPath: f.relPath,
-        hunk: f.hunk,
-        newContent: f.newContent,
-        isNew: f.isNew,
-        isDelete: f.isDelete,
-        hunks: f.hunks || [],
-      })),
-      { allowDelete: opts.allowDelete === true },
-    )
+    const r = applyParsedDiffs(session.workspace_root, files, {
+      allowDelete: opts.allowDelete === true,
+      snapshot: opts.snapshot,
+    })
     logger.info("acp.apply_diff", {
       session_id: sessionId,
       applied: r.applied,

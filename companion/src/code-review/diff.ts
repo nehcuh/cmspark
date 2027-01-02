@@ -7,6 +7,26 @@ export function validDiffPath(value: string): boolean {
     && !value.startsWith("/") && !value.split("/").some(part => !part || part === "." || part === "..")
 }
 
+/** Consume exactly one hunk, shared with ACP. A terminal event alone does
+ * not imply that both sides of a patch were received in full. */
+export function readUnifiedHunk(rows: string[], start: number) {
+  const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?:.*)$/.exec(rows[start])
+  if (!header) return
+  const oldStart = Number(header[1]), oldCount = Number(header[2] ?? 1)
+  const newStart = Number(header[3]), newCount = Number(header[4] ?? 1)
+  if (![oldStart, newStart, oldCount, newCount, oldStart + oldCount, newStart + newCount].every(Number.isSafeInteger) ||
+      !oldCount && !newCount || oldCount > 65536 || newCount > 65536 ||
+      oldCount && !oldStart || newCount && !newStart) return
+  let i = start + 1, oldLeft = oldCount, newLeft = newCount
+  while (oldLeft || newLeft) {
+    const row = rows[i++]
+    if (!row || ![" ", "+", "-"].includes(row[0])) return
+    if (row[0] !== "+" && --oldLeft < 0 || row[0] !== "-" && --newLeft < 0) return
+    if (rows[i] === "\\ No newline at end of file") i++
+  }
+  return { oldStart, oldCount, newStart, newCount, lines: rows.slice(start + 1, i) }
+}
+
 export function parseUnifiedDiff(text: string): DiffFile[] {
   function fail(): never { throw new Error("UNSUPPORTED_OR_INCOMPLETE_UNIFIED_DIFF") }
   if (Buffer.byteLength(text, "utf8") > 65536) throw new Error("CODE_REVIEW_CAPACITY")
@@ -37,26 +57,16 @@ export function parseUnifiedDiff(text: string): DiffFile[] {
       || file.new_path !== null && item.new_path === file.new_path)) fail()
     let previousOldEnd = -1, previousNewEnd = -1, hunks = 0
     while (i < rows.length && !rows[i].startsWith("diff --git ")) {
-      const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?:.*)$/.exec(rows[i++])
-      if (!hunk) fail()
-      let oldLine = Number(hunk[1]), newLine = Number(hunk[3])
-      let oldLeft = Number(hunk[2] ?? 1), newLeft = Number(hunk[4] ?? 1)
-      if (![oldLine, newLine, oldLeft, newLeft].every(Number.isSafeInteger)
-        || !Number.isSafeInteger(oldLine + oldLeft) || !Number.isSafeInteger(newLine + newLeft)
-        || oldLeft + newLeft === 0 || oldLeft > 65536 || newLeft > 65536
-        || oldLeft > 0 && oldLine === 0 || newLeft > 0 && newLine === 0
-        || oldLine < previousOldEnd || newLine < previousNewEnd
-        || !file.old_path && oldLeft !== 0 || !file.new_path && newLeft !== 0) fail()
-      while (oldLeft > 0 || newLeft > 0) {
-        const row = rows[i++]
-        if (typeof row !== "string" || ![" ", "+", "-"].includes(row[0])) fail()
-        const takesOld = row[0] !== "+", takesNew = row[0] !== "-"
-        if (takesOld && oldLeft <= 0 || takesNew && newLeft <= 0) fail()
-        file.lines.push({ text: row.slice(1), old_line: takesOld ? oldLine++ : null, new_line: takesNew ? newLine++ : null })
-        if (takesOld) oldLeft--
-        if (takesNew) newLeft--
-        if (rows[i] === "\\ No newline at end of file") i++
+      const parsed = readUnifiedHunk(rows, i)
+      if (!parsed || parsed.oldStart < previousOldEnd || parsed.newStart < previousNewEnd ||
+          (!file.old_path && parsed.oldCount) || (!file.new_path && parsed.newCount)) fail()
+      let oldLine = parsed.oldStart, newLine = parsed.newStart
+      for (const row of parsed.lines) {
+        if (row.startsWith("\\")) continue
+        file.lines.push({ text: row.slice(1), old_line: row[0] !== "+" ? oldLine++ : null,
+          new_line: row[0] !== "-" ? newLine++ : null })
       }
+      i += 1 + parsed.lines.length
       previousOldEnd = oldLine; previousNewEnd = newLine; hunks++
     }
     if (!hunks || !file.lines.some(line => line.old_line === null || line.new_line === null)) fail()

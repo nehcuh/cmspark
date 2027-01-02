@@ -58,6 +58,43 @@ with tempfile.TemporaryDirectory() as out, sync_playwright() as p:
         assert panel.evaluate("root=>root.firstElementChild.scrollWidth<=root.firstElementChild.clientWidth+1")
         page.screenshot(path=shots / f"{name}-{width}-{mode}.png", animations="disabled")
 
+    # The native picker resolves later than the send click. Editing while
+    # waiting must preserve the new draft without sending either revision.
+    for index, edit in enumerate(["changed", "restored", "unchanged"], start=2):
+        page.evaluate("""i=>{
+          window.pickThread={...demoThreads[0],id:'pick-'+i,workspace_root:null}
+          window.fixtureServerThreads=[owner,other,pickThread]
+          dispatchUI({type:'SET_THREADS',threads:fixtureServerThreads})
+          switchTo(pickThread)
+          window.finishPick=(id)=>emitRuntime({type:'workspace.pick_result',id,thread_id:pickThread.id,
+            path:'/examples/picked',thread:{...pickThread,workspace_root:'/examples/picked'},bound:true})
+        }""", index)
+        show()
+        draft = panel.locator("[data-acp-setup] textarea")
+        draft.fill("点击时的内容")
+        panel.get_by_role("checkbox", name="我了解助手").check()
+        action = panel.get_by_role("button", name="在本面板启动 · 审查", exact=True)
+        before = page.evaluate("sentOf('acp.ui_start').length")
+        action.click()
+        expect(panel.get_by_role("button", name="启动中…")).to_be_visible()
+        if edit != "unchanged":
+            draft.fill("后来输入的内容")
+            if edit == "restored":
+                draft.fill("点击时的内容")
+        page.evaluate("window.pick=sentOf('workspace.pick').at(-1);finishPick(pick.id)")
+        if edit == "unchanged":
+            page.wait_for_function("n=>sentOf('acp.ui_start').length===n+1", arg=before)
+            wire = page.evaluate("sentOf('acp.ui_start').at(-1)")
+            assert wire["workspace_root"] == "/examples/picked" and wire["goal"] == "点击时的内容"
+            page.evaluate("reject(sentOf('acp.ui_start').at(-1))")
+        else:
+            expect(action).to_be_enabled()
+            expect(draft).to_have_value("后来输入的内容" if edit == "changed" else "点击时的内容")
+            assert page.evaluate("sentOf('acp.ui_start').length") == before
+        assert page.evaluate("typeof pick.id==='string' && pick.id.startsWith('coding-picker:')")
+        panel.get_by_role("button", name="关闭", exact=True).click()
+        expect(panel).to_be_hidden()
+    page.evaluate("window.fixtureServerThreads=[owner,other];switchTo(owner);enable()")
     show()
     close = panel.get_by_role("button", name="关闭", exact=True)
     expect(close).to_be_focused()

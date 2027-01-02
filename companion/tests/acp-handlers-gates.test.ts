@@ -444,7 +444,7 @@ describe("acp manager protocol argv wiring", () => {
       const pending = ready.session
       pending.state = "closed"
       pending.terminal_kind = "closed"
-      pending.pending_diffs = [{ relPath: "only.txt", isNew: true, isDelete: false, newContent: "ok", hunk: "+ok" }]
+      pending.pending_diffs = [{ relPath: "only.txt", isNew: true, isDelete: false, newContent: "ok\n", hunk: "--- /dev/null\n+++ b/only.txt\n@@ -0,0 +1 @@\n+ok\n" }]
       const ownedApply = await handleAcpWsMessage("acp.apply_diff", {
         session_id: pending.session_id, thread_id: "owner-a",
       }, { requestConfirmation: async () => { confirmations++; return { approved: false } as any } })

@@ -5,6 +5,9 @@
 import * as fs from "fs"
 import * as path from "path"
 import { atomicWriteText } from "../io"
+import { createHash } from "node:crypto"
+import { isDeepStrictEqual } from "node:util"
+import { readUnifiedHunk, validDiffPath } from "../code-review/diff"
 
 export type ParsedDiffFile = {
   relPath: string
@@ -28,132 +31,90 @@ export type DiffHunk = {
 export function extractDiffText(handback: string): string | null {
   const raw = String(handback || "")
   const fence = raw.match(/```(?:diff|patch)\s*\n([\s\S]*?)```/i)
-  if (fence?.[1]?.trim()) return fence[1].trim()
+  if (fence?.[1]?.trim()) return fence[1].replace(/^\r?\n+/, "")
+  if (/```(?:diff|patch)/i.test(raw)) return null
   if (/^diff --git /m.test(raw) || /^--- /m.test(raw)) {
     const body = raw
       .replace(/<<<UNTRUSTED_ACP_HANDBACK[\s\S]*?<body>\n?/i, "")
       .replace(/\n?<\/body>[\s\S]*$/i, "")
-    if (/^diff --git /m.test(body) || /^--- /m.test(body)) return body.trim()
+    if (/^diff --git /m.test(body) || /^--- /m.test(body)) return body.trimStart()
   }
   return null
 }
 
+const offset = (start: number, count: number) => count ? start - 1 : start
+
+/** Git headers are optional in ACP handbacks. Drop the whole patch on an
+ * incomplete file, path disagreement, duplicate target or unsupported mode. */
 export function parseUnifiedDiff(diffText: string): ParsedDiffFile[] {
-  const text = diffText.replace(/\r\n/g, "\n")
-  const chunks = text.split(/(?=^diff --git )/m).filter((c) => c.trim())
-  const parts = chunks.length > 0 ? chunks : [text]
+  if (Buffer.byteLength(diffText) > 4 * 1024 * 1024 || diffText.includes("\0")) return []
+  const rows = diffText.replace(/\r\n/g, "\n").split("\n")
   const files: ParsedDiffFile[] = []
-
-  for (const chunk of parts) {
-    let relPath = ""
-    let isNew = false
-    let isDelete = false
-    const plusMatch = chunk.match(/^\+\+\+\s+(?:b\/)?(.+)$/m)
-    const minusMatch = chunk.match(/^---\s+(?:a\/)?(.+)$/m)
-    const gitMatch = chunk.match(/^diff --git a\/(.+?) b\/(.+)$/m)
-    if (gitMatch) relPath = gitMatch[2].trim()
-    else if (plusMatch) {
-      relPath = plusMatch[1].trim()
-      if (relPath === "/dev/null") {
-        isDelete = true
-        relPath = minusMatch?.[1]?.replace(/^a\//, "").trim() || ""
-      }
+  const seen = new Set<string>()
+  let i = 0
+  while (i < rows.length) {
+    if (rows[i] === "") { i++; continue }
+    const begin = i
+    const git = /^diff --git a\/(.+) b\/(.+)$/.exec(rows[i])
+    if (git) {
+      i++
+      while (/^(?:index [0-9a-f]+\.\.[0-9a-f]+(?: 100[0-7]{3})?|(?:new|deleted) file mode 100[0-7]{3})$/.test(rows[i] || "")) i++
     }
-    if (minusMatch?.[1] === "/dev/null" || minusMatch?.[1]?.endsWith("/dev/null")) {
-      isNew = true
+    const old = /^--- (.+)$/.exec(rows[i++] || "")?.[1]
+    const next = /^\+\+\+ (.+)$/.exec(rows[i++] || "")?.[1]
+    if (!old || !next || files.length >= 128) return []
+    const isNew = old === "/dev/null", isDelete = next === "/dev/null"
+    const from = old.replace(/^a\//, ""), to = next.replace(/^b\//, "")
+    const relPath = isDelete ? from : to
+    if (!validDiffPath(relPath) || relPath.includes(":") || (!isNew && from !== relPath) ||
+        git && (git[1] !== relPath || git[2] !== relPath)) return []
+    const key = relPath.normalize("NFC").toLowerCase()
+    if (seen.has(key)) return []
+    seen.add(key)
+    const hunks: DiffHunk[] = []
+    let oldEnd = 0, newEnd = 0
+    while (rows[i]?.startsWith("@@")) {
+      const h = readUnifiedHunk(rows, i)
+      if (!h || isNew && h.oldCount || isDelete && h.newCount) return []
+      const oldAt = offset(h.oldStart, h.oldCount), newAt = offset(h.newStart, h.newCount)
+      if (oldAt < oldEnd || oldAt - oldEnd !== newAt - newEnd) return []
+      oldEnd = oldAt + h.oldCount
+      newEnd = newAt + h.newCount
+      hunks.push(h)
+      i += 1 + h.lines.length
     }
-    if (/^\+\+\+\s+\/dev\/null/m.test(chunk)) isDelete = true
-    if (!relPath || relPath === "/dev/null") continue
-    relPath = relPath.replace(/^b\//, "").replace(/^a\//, "")
-    if (relPath.includes("\0") || path.isAbsolute(relPath)) continue
-
-    const hunks = parseHunks(chunk)
-    let newContent: string | null = null
-    if (isNew && !isDelete) {
-      newContent = applyHunksToLines([], hunks)
-    }
-
-    files.push({
-      relPath,
-      hunk: chunk,
-      newContent,
-      isNew,
-      isDelete,
-      hunks,
-    })
+    if (!hunks.some(h => h.lines.some(line => /^[+-]/.test(line)))) return []
+    const newContent = isNew ? applyHunksToLines([], hunks) : null
+    if (isNew && newContent === null) return []
+    files.push({ relPath, hunk: rows.slice(begin, i).join("\n") + "\n", isNew, isDelete, hunks, newContent })
   }
   return files
 }
 
-function parseHunks(chunk: string): DiffHunk[] {
-  const lines = chunk.split("\n")
-  const hunks: DiffHunk[] = []
-  let i = 0
-  while (i < lines.length) {
-    const m = lines[i].match(/^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s@@/)
-    if (!m) {
-      i++
-      continue
-    }
-    const oldStart = parseInt(m[1], 10)
-    const oldCount = m[2] !== undefined ? parseInt(m[2], 10) : 1
-    const newStart = parseInt(m[3], 10)
-    const newCount = m[4] !== undefined ? parseInt(m[4], 10) : 1
-    i++
-    const hLines: string[] = []
-    while (i < lines.length && !lines[i].startsWith("@@") && !lines[i].startsWith("diff --git")) {
-      const L = lines[i]
-      if (
-        L.startsWith("+") ||
-        L.startsWith("-") ||
-        L.startsWith(" ") ||
-        L.startsWith("\\")
-      ) {
-        hLines.push(L)
-      } else if (L.startsWith("---") || L.startsWith("+++")) {
-        break
+export function applyHunksToLines(original: string[], hunks: DiffHunk[], terminated = true, eol = "\n"): string | null {
+  const lines: string[] = []
+  let cursor = 0, finalNewline = terminated
+  for (const h of hunks) {
+    const at = offset(h.oldStart, h.oldCount)
+    if (at < cursor || at + h.oldCount > original.length) return null
+    while (cursor < at) lines.push(original[cursor++])
+    if (lines.length !== offset(h.newStart, h.newCount)) return null
+    for (let i = 0; i < h.lines.length; i++) {
+      const raw = h.lines[i], tag = raw[0], text = raw.slice(1)
+      const noEol = h.lines[i + 1]?.startsWith("\\")
+      if (tag !== "+") {
+        if (original[cursor++] !== text || noEol && (cursor !== original.length || terminated)) return null
       }
-      i++
-    }
-    hunks.push({ oldStart, oldCount, newStart, newCount, lines: hLines })
-  }
-  return hunks
-}
-
-/** Apply unified hunks to an existing line array (0-based internal). */
-export function applyHunksToLines(original: string[], hunks: DiffHunk[]): string | null {
-  // Work on a copy without trailing empty from split if file ended with newline
-  let lines = original.slice()
-  // Apply from bottom to top so line numbers stay valid
-  const ordered = [...hunks].sort((a, b) => b.oldStart - a.oldStart)
-  for (const h of ordered) {
-    const start = Math.max(0, h.oldStart - 1)
-    let oi = start
-    const out: string[] = []
-    for (const raw of h.lines) {
-      if (raw.startsWith("\\")) continue // "\ No newline at end of file"
-      const tag = raw[0]
-      const text = raw.slice(1)
-      if (tag === " ") {
-        if (oi >= lines.length || lines[oi] !== text) {
-          // context mismatch — refuse rather than corrupt
-          return null
-        }
-        out.push(text)
-        oi++
-      } else if (tag === "-") {
-        if (oi >= lines.length || lines[oi] !== text) {
-          return null
-        }
-        oi++
-      } else if (tag === "+") {
-        out.push(text)
+      if (tag !== "-") {
+        lines.push(text)
+        if (noEol && (h !== hunks.at(-1) || i + 2 !== h.lines.length || cursor !== original.length)) return null
+        if (cursor === original.length) finalNewline = !noEol
       }
+      if (noEol) i++
     }
-    const end = oi
-    lines = [...lines.slice(0, start), ...out, ...lines.slice(end)]
   }
-  return lines.join("\n") + (lines.length ? "\n" : "")
+  while (cursor < original.length) lines.push(original[cursor++])
+  return lines.join(eol) + (lines.length && finalNewline ? eol : "")
 }
 
 export type ApplyResult = {
@@ -163,88 +124,116 @@ export type ApplyResult = {
   error?: string
 }
 
-export function applyParsedDiffs(
-  workspaceRoot: string,
-  files: ParsedDiffFile[],
-  opts: { allowDelete?: boolean } = {},
-): ApplyResult {
-  let root: string
+type Candidate = Omit<ParsedDiffFile, "hunks"> & { hunks?: DiffHunk[] }
+type Target = { file: ParsedDiffFile; path: string; before: string; mode: number; body: string }
+type Prepared = { ok: true; root: string; targets: Target[]; snapshot: string; skipped: ApplyResult["skipped"] } |
+  { ok: false; failure: ApplyResult }
+
+function refusal(rel: string, reason: string): Prepared {
+  return { ok: false, failure: { ok: false, error: reason, applied: [], skipped: [{ path: rel, reason }] } }
+}
+
+function inspect(root: string, file: ParsedDiffFile, budget: { left: number }): Target {
+  const parts = file.relPath.split("/")
+  const target = path.join(root, ...parts)
+  const absent = () => {
+    if (!file.isNew) throw Error("missing_target")
+    return { file, path: target, before: "absent", mode: 0o644, body: file.newContent! }
+  }
+  let dir = root
+  for (const segment of parts.slice(0, -1)) {
+    dir = path.join(dir, segment)
+    const parent = fs.lstatSync(dir, { throwIfNoEntry: false })
+    if (!parent) return absent()
+    if (!parent.isDirectory() || parent.isSymbolicLink() || fs.realpathSync(dir) !== dir) throw Error("invalid_parent")
+  }
+  const stat = fs.lstatSync(target, { bigint: true, throwIfNoEntry: false })
+  if (!stat) return absent()
+  if (file.isNew) throw Error("target_exists")
+  if (!stat.isFile() || stat.isSymbolicLink() || fs.realpathSync(target) !== target) throw Error("invalid_target")
+  if (stat.size > 8n * 1024n * 1024n || (budget.left -= Number(stat.size)) < 0) throw Error("patch_too_large")
+  const bytes = fs.readFileSync(target), content = bytes.toString("utf8")
+  if (content.includes("\0") || !Buffer.from(content).equals(bytes) || /\r(?!\n)/.test(content)) throw Error("unsupported_text")
+  const eol = content.includes("\r\n") ? "\r\n" : "\n"
+  if (eol === "\r\n" && /(^|[^\r])\n/.test(content)) throw Error("mixed_line_endings")
+  const lines = content.split(eol)
+  if (lines.at(-1) === "") lines.pop()
+  const body = applyHunksToLines(lines, file.hunks, content.endsWith("\n"), eol)
+  if (body === null || file.isDelete && body !== "") throw Error("hunk_context_mismatch")
+  const hash = createHash("sha256").update(bytes).digest("hex")
+  const before = [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.mode, hash].join(":")
+  return { file, path: target, before, mode: Number(stat.mode & 0o777n), body }
+}
+
+/** The approval and writer run the same read-only preflight. No file bodies,
+ * mtimes or digests are exposed to the model or stored in the transcript. */
+function prepare(workspace: string, files: Candidate[], allowDelete: boolean): Prepared {
+  let rel = ""
+  const skipped: ApplyResult["skipped"] = []
   try {
-    root = fs.realpathSync(workspaceRoot)
-  } catch {
-    return { ok: false, applied: [], skipped: [], error: "workspace root missing" }
-  }
-  const applied: string[] = []
-  const skipped: Array<{ path: string; reason: string }> = []
-
-  for (const f of files) {
-    const rel = f.relPath.replace(/\\/g, "/")
-    if (rel.startsWith("../") || rel.includes("/../") || rel === ".." || rel.startsWith("..")) {
-      skipped.push({ path: rel, reason: "path_escape" })
-      continue
+    const root = fs.realpathSync(workspace)
+    const base = fs.statSync(root, { bigint: true })
+    if (!base.isDirectory() || !files.length || files.length > 128) return refusal("", "invalid_patch")
+    const budget = { left: 32 * 1024 * 1024 }, targets: Target[] = []
+    const paths = new Set<string>()
+    for (const draft of files) {
+      rel = draft.relPath
+      if (!validDiffPath(rel) || rel.includes(":")) return refusal(rel, "path_escape")
+      const parsed = parseUnifiedDiff(draft.hunk)
+      const file = parsed[0]
+      if (parsed.length !== 1 || file.relPath !== rel || file.isNew !== draft.isNew || file.isDelete !== draft.isDelete ||
+          file.newContent !== draft.newContent || draft.hunks && !isDeepStrictEqual(file.hunks, draft.hunks)) return refusal(rel, "patch_changed")
+      const key = rel.normalize("NFC").toLowerCase()
+      if ([...paths].some(p => p === key || p.startsWith(key + "/") || key.startsWith(p + "/"))) return refusal(rel, "duplicate_target")
+      paths.add(key)
+      if (file.isDelete && !allowDelete) { skipped.push({ path: rel, reason: "delete_not_allowed" }); continue }
+      targets.push(inspect(root, file, budget))
     }
-    const abs = path.resolve(root, rel)
-    let absRealParent: string
+    if (!targets.length) return refusal(rel, "delete_not_allowed")
+    const snapshot = JSON.stringify([root, String(base.dev), String(base.ino), targets.map(t => [t.path, t.before, t.file.hunk])])
+    return { ok: true, root, targets, skipped, snapshot }
+  } catch (e) {
+    return refusal(rel, e instanceof Error && /^[a-z_]+$/.test(e.message) ? e.message : "target_unavailable")
+  }
+}
+
+export function patchSnapshot(workspace: string, files: Candidate[], allowDelete: boolean) {
+  const plan = prepare(workspace, files, allowDelete)
+  return plan.ok ? plan.snapshot : undefined
+}
+
+export function applyParsedDiffs(workspaceRoot: string, files: Candidate[],
+  opts: { allowDelete?: boolean; snapshot?: string } = {}): ApplyResult {
+  const plan = prepare(workspaceRoot, files, opts.allowDelete === true)
+  if (!plan.ok) return plan.failure
+  if (opts.snapshot !== undefined && opts.snapshot !== plan.snapshot)
+    return { ok: false, applied: [], skipped: [], error: "patch_changed" }
+  const applied: string[] = [], { skipped, root } = plan
+  for (const target of plan.targets) {
+    const { file } = target
+    const check = () => {
+      if (fs.realpathSync(root) !== root || inspect(root, file, { left: 8 * 1024 * 1024 }).before !== target.before)
+        throw Error("patch_changed")
+    }
     try {
-      const parent = path.dirname(abs)
-      if (!fs.existsSync(parent)) fs.mkdirSync(parent, { recursive: true })
-      absRealParent = fs.realpathSync(parent)
+      check()
+      if (file.isDelete) fs.unlinkSync(target.path)
+      else if (file.isNew) {
+        let dir = root
+        for (const segment of file.relPath.split("/").slice(0, -1)) {
+          dir = path.join(dir, segment)
+          if (!fs.lstatSync(dir, { throwIfNoEntry: false })) fs.mkdirSync(dir)
+          if (!fs.lstatSync(dir).isDirectory() || fs.realpathSync(dir) !== dir) throw Error("invalid_parent")
+        }
+        fs.writeFileSync(target.path, target.body, { flag: "wx", mode: target.mode })
+      } else atomicWriteText(target.path, target.body, target.mode, check)
+      applied.push(file.relPath)
     } catch {
-      skipped.push({ path: rel, reason: "parent_unresolvable" })
-      continue
-    }
-    if (absRealParent !== root && !absRealParent.startsWith(root + path.sep)) {
-      skipped.push({ path: rel, reason: "outside_workspace" })
-      continue
-    }
-    const target = path.join(absRealParent, path.basename(abs))
-
-    if (f.isDelete) {
-      if (!opts.allowDelete) {
-        skipped.push({ path: rel, reason: "delete_not_allowed" })
-        continue
-      }
-      try {
-        if (fs.existsSync(target)) fs.unlinkSync(target)
-        applied.push(rel)
-      } catch (e: any) {
-        skipped.push({ path: rel, reason: e?.message || "delete_failed" })
-      }
-      continue
-    }
-
-    let body: string | null = f.newContent
-    if (body == null) {
-      if (!fs.existsSync(target)) {
-        // treat as new if hunks only additions
-        body = applyHunksToLines([], f.hunks)
-        if (body == null) {
-          skipped.push({ path: rel, reason: "cannot_create_from_hunks" })
-          continue
-        }
-      } else {
-        const existing = fs.readFileSync(target, "utf8")
-        const existingLines = existing.split("\n")
-        // drop trailing empty from split if file ended with \n
-        if (existingLines.length && existingLines[existingLines.length - 1] === "") {
-          existingLines.pop()
-        }
-        body = applyHunksToLines(existingLines, f.hunks)
-        if (body == null) {
-          skipped.push({ path: rel, reason: "hunk_context_mismatch" })
-          continue
-        }
-      }
-    }
-
-    try {
-      atomicWriteText(target, body, 0o644)
-      applied.push(rel)
-    } catch (e: any) {
-      skipped.push({ path: rel, reason: e?.message || "write_failed" })
+      skipped.push({ path: file.relPath, reason: "target_changed_or_unavailable" })
+      return { ok: false, applied, skipped, error: "写入期间文件发生变化或不可用，已停止。请核对已应用的文件。" }
     }
   }
-  return { ok: applied.length > 0, applied, skipped }
+  return { ok: true, applied, skipped }
 }
 
 export function summarizeDiffFiles(files: ParsedDiffFile[]): string {

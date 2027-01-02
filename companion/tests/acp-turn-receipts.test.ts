@@ -436,6 +436,76 @@ function proposeFiles(f: Awaited<ReturnType<typeof routed>>, count: number) {
   }))
 }
 
+for (const action of ["create", "delete", "modify", "new-sibling"] as const) {
+  test("changed workspace contents revoke the entire pending patch: " + action, async t => {
+    const f = await routed(t)
+    const { parseUnifiedDiff } = await import("../src/acp/diff-apply")
+    const head = "--- /dev/null\n+++ b/first.md\n@@ -0,0 +1 @@\n+first\n"
+    const target = path.join(f.workspace, "last.md")
+    const diff = action === "delete" ? "--- a/last.md\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n"
+      : action === "modify" ? "--- a/last.md\n+++ b/last.md\n@@ -1 +1 @@\n-old\n+edited\n"
+      : "--- /dev/null\n+++ b/last.md\n@@ -0,0 +1 @@\n+new\n"
+    if (action === "delete") fs.writeFileSync(target, "old\n")
+    if (action === "modify") fs.writeFileSync(target, "old\nuntouched\n")
+    f.session.pending_diffs = [...parseUnifiedDiff(head), ...parseUnifiedDiff(diff)]
+    assert.equal(f.session.pending_diffs.length, 2)
+    const userEdit = action === "modify" ? "old\nmy own change\n" : "my own change\n"
+    f.state.during = () => fs.writeFileSync(action === "new-sibling" ? path.join(f.workspace, "unrelated.md") : target, userEdit)
+    const result = await f.apply({ allow_delete: true })
+    assert.equal(f.approvals.length, 1)
+    if (action === "new-sibling") {
+      assert.equal(result.type, "acp.apply_diff.result")
+      assert.equal(fs.readFileSync(target, "utf8"), "new\n")
+      return
+    }
+    assert.equal(result.type, "error")
+    assert.equal(fs.readFileSync(target, "utf8"), userEdit)
+    assert.equal(fs.existsSync(path.join(f.workspace, "first.md")), false)
+  })
+}
+
+test("a completed turn with truncated diff lines cannot offer or write a partial file", async t => {
+  const f = setup(t, { output: "--- /dev/null\n+++ b/truncated.md\n@@ -0,0 +1,3 @@\n+agent\n" })
+  await f.run()
+  assert.equal(f.session.terminal_kind, "closed")
+  assert.ok(!f.session.pending_diffs?.length)
+  assert.equal(f.manager.applyPendingDiffs(f.session.session_id).ok, false)
+  assert.equal(fs.existsSync(path.join(f.workspace, "truncated.md")), false)
+})
+
+test("selecting an offered session without a request id still binds the live project", async t => {
+  const f = await routed(t)
+  const next = f.manager.followup({ parentSessionId: f.session.session_id, goal: "再核对", continuation: "fresh" })
+  assert.ok(next.ok)
+  f.state.during = () => { f.state.root = root }
+  const res = await f.start({ request_id: undefined, session_id: next.session.session_id })
+  assert.equal(f.approvals.length, 1)
+  assert.equal(res.type, "error")
+  assert.equal(next.session.state, "offered")
+})
+
+test("the model start route also retires a pending ACP permission on project change", async t => {
+  const { getAcpManager, _resetAcpManagerForTests } = await import("../src/acp/manager")
+  const { securityPolicy } = await import("../src/security-policy")
+  const { bindCompanionDispatchRuntime, executeCompanionTool } = await import("../src/tool/companion-dispatch")
+  _resetAcpManagerForTests()
+  const f = setup(t, { permission: {} }, getAcpManager())
+  const owner = { id: "owner", agent_role: "main", workspace_root: f.workspace }
+  bindCompanionDispatchRuntime({ getThreadManager: () => ({ get: () => owner }), getSkillEngine: () => null,
+    getComputerEstopEnsureOverride: () => null } as any)
+  const args = { session_id: f.session.session_id, __thread_id: "owner" }
+  const security_token = securityPolicy.issueTokenFor("acp_start_session", args).token
+  const result = await executeCompanionTool("acp_start_session", { ...args, security_token }, undefined, {
+    sendConfirmation: async () => {
+      owner.workspace_root = root
+      return { approved: true, reason: "approved", confirmationId: "confirmed" }
+    },
+  })
+  assert.equal(result.success, true, result.error)
+  assert.equal(owner.workspace_root, root)
+  assert.equal(f.trace().find(m => m.id === "permission").result.outcome.optionId, "no-once-17")
+})
+
 test("patch review includes even the last file and binds to the exact approved set", async t => {
   const f = await routed(t)
   proposeFiles(f, 24)
@@ -514,4 +584,31 @@ test("the model tool uses the same complete patch disclosure, and changed conten
   assert.match(previews[1], /复核交付/)
   assert.doesNotMatch(previews[1], /different/)
   assert.match(start.result.error, /发生变化/)
+  proposeFiles(f, 1)
+  f.state.during = () => { f.state.root = "" }
+  assert.equal((await admit(f.session.session_id)).ok, false, "cleared bindings invalidate model patch approval")
+  f.state.root = f.workspace
+  f.state.during = () => { fs.writeFileSync(path.join(f.workspace, "patch-0.md"), "user\n") }
+  assert.equal((await admit(f.session.session_id)).ok, false, "on-disk changes invalidate model patch approval")
+  const { bindCompanionDispatchRuntime, executeCompanionTool } = await import("../src/tool/companion-dispatch")
+  bindCompanionDispatchRuntime({ getThreadManager: () => ({ get: () => ({ id: "owner", workspace_root: f.state.root }) }),
+    getSkillEngine: () => null, getComputerEstopEnsureOverride: () => null } as any)
+  const target = path.join(f.workspace, "patch-0.md")
+  fs.unlinkSync(target)
+  f.state.during = () => {}
+  const apply = async (after: () => void) => {
+    const admission = await admit(f.session.session_id)
+    assert.ok(admission.ok && admission.acpApproval)
+    after()
+    return executeCompanionTool("acp_apply_diff", admission.finalParams, undefined, { acpApproval: admission.acpApproval })
+  }
+  assert.equal((await apply(() => { f.state.root = "" })).success, false)
+  assert.ok(!fs.existsSync(target))
+  f.state.root = f.workspace
+  assert.equal((await apply(() => fs.writeFileSync(target, "user"))).success, false)
+  assert.equal(fs.readFileSync(target, "utf8"), "user")
+  fs.unlinkSync(target)
+  const done = await apply(() => {})
+  assert.equal(done.success, true, done.error)
+  assert.equal(fs.readFileSync(target, "utf8"), "line-0\n")
 })

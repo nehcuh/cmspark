@@ -5,8 +5,8 @@ export type CodingSelectionCapture = { threadRevision: number; selectionRevision
 export function captureCodingSelection(state: Pick<AgentState, "activeThreadSelectionRevision" | "activeCodingSelectionRevision">): CodingSelectionCapture {
   return { threadRevision: state.activeThreadSelectionRevision, selectionRevision: state.activeCodingSelectionRevision }
 }
-type Request = { continuation?: Continuation; type: "acp.session.prompt" | "acp.session.followup" | "acp.apply_diff" | "acp.ui_start"; text?: string; goal?: string; mode?: string; cloud_disclosure_accepted?: boolean; agent_id?: string; workspace_root?: string; page_context?: string; page_url?: string; page_title?: string; repo_hint?: string }
-type Pending = CodingSelectionCapture & { sessionId: string; threadId: string; requestType: Request["type"]; draft?: DraftRequest }
+type Request = { request_id?: string; user_gesture?: true; continuation?: Continuation; type: "acp.session.prompt" | "acp.session.followup" | "acp.apply_diff" | "acp.ui_start"; text?: string; goal?: string; mode?: string; cloud_disclosure_accepted?: boolean; agent_id?: string; workspace_root?: string; page_context?: string; page_url?: string; page_title?: string; repo_hint?: string }
+type Pending = CodingSelectionCapture & { sessionId: string; threadId: string; requestType: Request["type"]; requestId?: string; draft?: DraftRequest }
 const pending = new Map<string, Pending>()
 const key = (row: Pick<Pending, "sessionId" | "threadId" | "requestType">) => JSON.stringify([row.threadId, row.sessionId, row.requestType])
 
@@ -30,7 +30,7 @@ export function takeCodingOperationReply(message: Record<string, unknown>): Agen
     : message.type === "acp.session.prompt.accepted" || message.type === "acp.session.prompt.denied" ? "acp.session.prompt" : undefined
   if (typeof message.thread_id !== "string") return null
   const ownerRows = [...pending.values()].filter(row => row.threadId === message.thread_id &&
-    row.draft?.requestId === message.request_id)
+    (row.draft?.requestId ?? row.requestId) === message.request_id)
   const missingId = typeof message.session_id !== "string" || !message.session_id
   if (missingId && !(message.type === "error" && requestType === "acp.ui_start" && message.request_id)) return null
   let matches = ownerRows.filter(row => row.sessionId === message.session_id && row.requestType === requestType)
@@ -72,14 +72,14 @@ export function sendCodingOperation(
     requestId: "turn:" + crypto.randomUUID(), recipient: submission.recipient,
     workspace: submission.workspace, continuation: request.continuation,
   } : undefined
-  const row: Pending = { ...identity, requestType: request.type, ...(draft ? { draft } : {}) }, id = key(row)
+  const row: Pending = { ...identity, requestType: request.type, ...(draft ? { draft } : request.request_id ? { requestId: request.request_id } : {}) }, id = key(row)
   if (pending.has(id) || pending.size >= 64) {
     dispatch({ type: "ACP_OPERATION_ERROR", ...identity, error: "该编程操作仍在等待本机回执，请勿重复发送；连接中断后请重新核对。" })
     return false
   }
   pending.set(id, row)
   dispatch({ type: "ACP_OPERATION_REQUEST", ...identity, ...(draft ? { draft, original: submission!.original } : {}) })
-  if (draft) timers.set(row, setTimeout(() => {
+  if (draft || row.requestId) timers.set(row, setTimeout(() => {
     if (pending.get(id) !== row) return
     retire(row)
     dispatch({ type: "ACP_OPERATION_ERROR", ...identity, draft, deliveryUnknown: true, error: "等待本机回执超时。" })

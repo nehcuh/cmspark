@@ -58,15 +58,18 @@ test("#722 actual selector JSX lists only current owner and dispatches the expli
   assert.equal((html.match(/<option /g) || []).length, 4); assert.equal(html.includes("private-inert"), false); assert.match(html, /待启动/)
   element.props.onChange({ target: { value: "a4" } }); assert.equal(selectCodingSession(state)?.sessionId, "a4")
 })
-test("#722 actual selected-start button invokes only old session ID/owner + original L2 request", () => {
+test("#722 selected-start binds the original offer, owner, fresh click and correlated L2 reply", () => {
   const file = sf("components/CodingAgentPanel.tsx"), button = one(file, n => ts.isJsxElement(n) && n.openingElement.tagName.getText(file) === "button" && n.children.some(c => c.getText(file).includes("启动选中提案（需确认）")))
   const wire: any[] = [], actions: any[] = [], row: any = { sessionId: "a3", threadId: "A", state: "offered" }
-  const operations = compile(sf("utils/coding-operation-send.ts").text, { chrome: { runtime: { sendMessage(message: any, done: any) { wire.push(message); done({ ok: true }) } } } })
+  const operations = compile(sf("utils/coding-operation-send.ts").text, { setTimeout, clearTimeout, chrome: { runtime: { sendMessage(message: any, done: any) { wire.push(message); done({ ok: true }) } } } })
   const refs = { session: { current: row }, owner: { current: { threadId: "A", revision: 2, selectionRevision: 3 } } }
-  const render = compile(`export function render(cloudDisclosure=true){return(${button})}`, { session: row, state: { activeThreadSelectionRevision: 2, activeCodingSelectionRevision: 3 }, threadId: "A", styles: {}, pendingConfirm: false, starting: false,
+  const render = compile(`export function render(cloudDisclosure=true){return(${button})}`, { crypto: {randomUUID: () => "fixture"}, session: row, state: { activeThreadSelectionRevision: 2, activeCodingSelectionRevision: 3 }, threadId: "A", styles: {}, pendingConfirm: false, starting: false,
     mountedRef: { current: true }, currentSessionRef: refs.session, currentSelectionRef: refs.owner, setStarting() {}, dispatch: (a: any) => actions.push(a), sendCodingOperation: operations.sendCodingOperation, captureCodingSelection: operations.captureCodingSelection }).render
   const element = render(); assert.match(renderToStaticMarkup(element), /需确认/); assert.equal(wire.length, 0)
-  element.props.onClick(); assert.deepEqual(JSON.parse(JSON.stringify(wire)), [{ type: "acp.ui_start", cloud_disclosure_accepted: true, session_id: "a3", thread_id: "A" }])
+  element.props.onClick(); assert.deepEqual(JSON.parse(JSON.stringify(wire)), [{ type: "acp.ui_start", cloud_disclosure_accepted: true, request_id: "offer:fixture", user_gesture: true, session_id: "a3", thread_id: "A" }])
+  const reply = { ...wire[0], type: "acp.ui_start.denied" }
+  assert.equal(operations.takeCodingOperationReply({ ...reply, request_id: "wrong" }), null)
+  assert.equal(operations.takeCodingOperationReply(reply).type, "ACP_OPERATION_ERROR")
   refs.session.current = { ...row, sessionId: "a4" }; element.props.onClick(); assert.equal(wire.length, 1)
   refs.session.current = row; refs.owner.current.revision = 3; element.props.onClick(); assert.equal(wire.length, 1)
   render(false).props.onClick(); assert.equal(wire.length, 1); assert.equal(actions[0].type, "ACP_OPERATION_REQUEST")

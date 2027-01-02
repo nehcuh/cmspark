@@ -892,6 +892,7 @@ export function createToolExecutor(ws: WebSocket, nativeOwner?: { current(): boo
           // App tab WP3: tier the gate decided for host_app (audit only).
           appLaunchTier: hostAppTier,
           guiTemplateReceipt,
+          acpApproval: l2Outcome.acpApproval,
           // WP2 (§E.4): computer-task progress events go to every
           // authenticated panel (the owner's own live view).
           broadcast: broadcastToClients,

@@ -67,6 +67,55 @@ describe("diff extract/parse/apply", () => {
     fs.rmSync(root, { recursive: true, force: true })
   })
 
+  it("never accepts the valid prefix of a malformed multi-file patch", () => {
+    const good = "diff --git a/x b/x\n--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+ok\n"
+    for (const tail of [
+      "diff --git a/y b/y\n--- /dev/null\n+++ b/y\n@@ -0,0 +1,2 @@\n+partial\n",
+      "diff --git a/y b/y\n--- a/y\n+++ b/y\n@@ -1 +1 @@\n-one\n+two\n+extra\n",
+      "diff --git a/y b/y\n--- a/different\n+++ b/y\n@@ -1 +1 @@\n-one\n+two\n",
+      "diff --git a/y b/y\n--- a/y\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-one\n",
+      "diff --git a/y b/y\n--- a/y\n+++ b/y\n@@ -1 +1 @@\n-one\n+two\n@@ invalid\n",
+      "diff --git a/y b/y\n--- a/y\n+++ b/y\n",
+      good,
+    ]) assert.deepEqual(parseUnifiedDiff(good + tail), [], tail)
+  })
+
+  it("preserves unrelated lines, insertion offsets, CRLF and missing newline markers", t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "acp-insert-"))
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+    const file = path.join(root, "x")
+    fs.writeFileSync(file, "one\r\ntwo\r\nthree")
+    const diff = "--- a/x\n+++ b/x\n@@ -1,0 +2 @@\n+between\n@@ -3 +4 @@\n-three\n\\ No newline at end of file\n+end\n\\ No newline at end of file\n"
+    assert.ok(applyParsedDiffs(root, parseUnifiedDiff(diff)).ok)
+    assert.equal(fs.readFileSync(file, "utf8"), "one\r\nbetween\r\ntwo\r\nend")
+  })
+
+  it("rejects non-matching deletes, symlinks and pre-existing new files before any writes", t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "acp-apply-"))
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+    const file = path.join(root, "x")
+    fs.writeFileSync(file, "own\nkeep\n")
+    const first = parseUnifiedDiff("--- /dev/null\n+++ b/nested/first\n@@ -0,0 +1 @@\n+ok\n")
+    const refuse = (diff: string) => {
+      const last = parseUnifiedDiff(diff)
+      assert.equal(last.length, 1)
+      const result = applyParsedDiffs(root, [...first, ...last], { allowDelete: true })
+      assert.equal(result.ok, false)
+      assert.deepEqual(result.applied, [])
+      assert.equal(fs.existsSync(path.join(root, "nested")), false)
+      assert.equal(fs.readFileSync(file, "utf8"), "own\nkeep\n")
+    }
+    refuse("--- a/x\n+++ /dev/null\n@@ -1 +0,0 @@\n-own\n")
+    refuse("--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+overwrite\n")
+    if (process.platform !== "win32") {
+      fs.symlinkSync(file, path.join(root, "link"))
+      refuse("--- a/link\n+++ b/link\n@@ -1 +1 @@\n-own\n+edited\n")
+      fs.symlinkSync(root, path.join(root, "alias"))
+      refuse("--- /dev/null\n+++ b/alias/cannot/create\n@@ -0,0 +1 @@\n+no\n")
+      assert.equal(fs.existsSync(path.join(root, "cannot")), false)
+    }
+  })
+
   it("rejects path escape", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "acp-diff-"))
     const files = [

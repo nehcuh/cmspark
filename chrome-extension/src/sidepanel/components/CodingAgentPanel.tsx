@@ -265,7 +265,8 @@ export function CodingAgentPanel({
    * After 启动 with no workspace: open folder picker once, then auto-continue start
    * when bind lands (avoid forcing a second manual pick / second 启动 click).
    */
-  const pendingStartAfterPickRef = useRef(false)
+  const pendingStartAfterPickRef = useRef<false | { id: string; intent: object; path?: string }>(false)
+  const [pickedId, setPickedId] = useState("")
   /** Optimistic workspace from pick_result before thread.list/UPSERT re-renders prop. */
   const [localWorkspace, setLocalWorkspace] = useState<string | null>(null)
   acpEnabledRef.current = storeAcpEnabled || acpEnabled
@@ -277,10 +278,14 @@ export function CodingAgentPanel({
     null
 
   const composingTask = !session || newTaskFor === session.sessionId && session.state === "closed"
-  const startSnapshot = useMemo(() => ({ goal, agentId, mode, pageContext, effectiveWorkspace, task, cloudDisclosure,
+  // The picker may supply a directory only. Preserve the click's exact
+  // draft revision, recipient and owner, even across edit-and-undo.
+  const startIntent = useMemo(() => ({ goal, agentId, mode, pageContext, task, cloudDisclosure,
     connected: state.connectionState === "connected", open, threadId, composingTask, configOpenLocalTerminal }),
-    [goal, agentId, mode, pageContext, effectiveWorkspace, task, cloudDisclosure, state.connectionState,
+    [goal, agentId, mode, pageContext, task, cloudDisclosure, state.connectionState,
+      state.activeThreadSelectionRevision, state.activeCodingSelectionRevision,
       open, threadId, composingTask, configOpenLocalTerminal])
+  const startSnapshot = useMemo(() => ({ ...startIntent, effectiveWorkspace }), [startIntent, effectiveWorkspace])
   const currentStart = useRef(startSnapshot)
   currentStart.current = startSnapshot
   const previousWorkspace = useRef(effectiveWorkspace)
@@ -436,12 +441,12 @@ export function CodingAgentPanel({
     clearEnablePollTimers,
   ])
 
-  const pickWorkspace = useCallback((hint?: WorkspaceHint) => {
+  const pickWorkspace = useCallback((hint?: WorkspaceHint, pickerId?: string) => {
     if (!threadId) {
       flash("请先选择对话")
       return
     }
-    let extra = {}
+    let extra = pickerId ? { id: pickerId } : {}
     if (hint) {
       const view = hintViewRef.current
       if (!view || view.threadId !== threadId || view.revision !== currentSelectionRef.current.revision ||
@@ -452,21 +457,26 @@ export function CodingAgentPanel({
       extra = { initial_path: hint.path, request_id: requestId }
     }
     flash("正在打开文件夹…")
-    chrome.runtime.sendMessage({ type: "workspace.pick", thread_id: threadId, ...extra }, () => {
-      void chrome.runtime.lastError
+    chrome.runtime.sendMessage({ type: "workspace.pick", thread_id: threadId, ...extra }, (reply?: { ok?: boolean }) => {
+      const failed = chrome.runtime.lastError || reply?.ok === false
+      const pending = pendingStartAfterPickRef.current
+      if (failed && pickerId && pending && pending.id === pickerId) {
+        pendingStartAfterPickRef.current = false
+        setStarting(false)
+        setPickError("未能打开文件夹，请检查连接后重试。")
+      }
     })
   }, [threadId, effectiveWorkspace, state.connectionState])
 
   // Prop is SoT when companion has bound the thread; keep local mirror in sync.
   useEffect(() => {
-    if (workspaceRoot && String(workspaceRoot).trim()) {
-      setLocalWorkspace(String(workspaceRoot).trim())
-    }
+    setLocalWorkspace(workspaceRoot?.trim() || null)
   }, [workspaceRoot])
 
   // Clear optimistic path when switching threads.
   useEffect(() => {
     setLocalWorkspace(null)
+    if (pendingStartAfterPickRef.current) setStarting(false)
     pendingStartAfterPickRef.current = false
     hintPickRef.current = null
   }, [threadId, state.activeThreadSelectionRevision, state.connectionState])
@@ -502,7 +512,9 @@ export function CodingAgentPanel({
       }
       if (!msg.request_id && hintPickRef.current) return
       const owner = msg.thread_id || msg.thread?.id
-      if (!owner || owner !== threadId) return
+      if (!owner || owner !== threadId || (msg.thread?.id && msg.thread.id !== owner)) return
+      const start = pendingStartAfterPickRef.current
+      if (start ? msg.id !== start.id : msg.id?.startsWith("coding-picker:")) return
       if (msg.error || msg.cancelled) {
         pendingStartAfterPickRef.current = false
         if (startingRef.current) setStarting(false)
@@ -518,6 +530,10 @@ export function CodingAgentPanel({
         (typeof msg.thread?.workspace_root === "string" && msg.thread.workspace_root) ||
         (typeof msg.path === "string" && msg.path) ||
         ""
+      if (start) {
+        start.path = msg.bound === true ? path.trim() : ""
+        setPickedId(start.id)
+      }
       if (path.trim()) setLocalWorkspace(path.trim())
     }
     chrome.runtime.onMessage.addListener(onMsg)
@@ -684,6 +700,31 @@ export function CodingAgentPanel({
     enablePollTimersRef.current.push(first)
   }, [sendUiStart, setStoreAcpEnabledFalse, clearEnablePollTimers])
 
+  const enableThenStart = useCallback(() => {
+    // Do NOT optimistically SET_ACP_LIST enabled:true (would make the poll a no-op);
+    // keep list honest until companion acp.list reports enabled.
+    // Do NOT SET_CONFIG acp (typed LLMConfig; settings SoT is acp.list / config.updated).
+    flash("正在启用本机 Agent 会话…")
+    chrome.runtime.sendMessage(
+      { type: "config.set", config: { acp: { enabled: true } } },
+      (resp?: { ok?: boolean; error?: string }) => {
+        const err = chrome.runtime.lastError?.message
+        if (err) {
+          flash(`启用失败: ${err}`, 6000)
+          setStarting(false)
+          return
+        }
+        if (resp && resp.ok === false) {
+          flash(resp.error || "启用失败：Companion 未连接", 6000)
+          setStarting(false)
+          return
+        }
+        // Sent only — poll store via acp.list before ui_start (P0-4)
+        waitUntilAcpEnabledThenStart()
+      },
+    )
+  }, [waitUntilAcpEnabledThenStart])
+
   /**
    * Primary path: run local agent inside this panel (Zed-like shell).
    * If master switch still off, enable it inline then start — no detour to Settings.
@@ -698,9 +739,10 @@ export function CodingAgentPanel({
     if (!effectiveWorkspace) {
       // One folder picker; when bind lands we auto-continue (no second 启动 / re-pick).
       flash(codingHandoffCopy.workspaceMissingBody)
-      pendingStartAfterPickRef.current = true
+      const id = "coding-picker:" + crypto.randomUUID()
+      pendingStartAfterPickRef.current = { id, intent: startIntent }
       setStarting(true)
-      pickWorkspace()
+      pickWorkspace(undefined, id)
       return
     }
     if (!agentId) {
@@ -726,28 +768,7 @@ export function CodingAgentPanel({
     }
 
     // Inline first-run enable — must reach companion config.set (acp allow-listed).
-    // Do NOT optimistically SET_ACP_LIST enabled:true (would make the poll a no-op);
-    // keep list honest until companion acp.list reports enabled.
-    // Do NOT SET_CONFIG acp (typed LLMConfig; settings SoT is acp.list / config.updated).
-    flash("正在启用本机 Agent 会话…")
-    chrome.runtime.sendMessage(
-      { type: "config.set", config: { acp: { enabled: true } } },
-      (resp?: { ok?: boolean; error?: string }) => {
-        const err = chrome.runtime.lastError?.message
-        if (err) {
-          flash(`启用失败: ${err}`, 6000)
-          setStarting(false)
-          return
-        }
-        if (resp && resp.ok === false) {
-          flash(resp.error || "启用失败：Companion 未连接", 6000)
-          setStarting(false)
-          return
-        }
-        // Sent only — poll store via acp.list before ui_start (P0-4)
-        waitUntilAcpEnabledThenStart()
-      },
-    )
+    enableThenStart()
   }, [
     starting,
     threadId,
@@ -755,9 +776,10 @@ export function CodingAgentPanel({
     agentId,
     cloudDisclosure,
     goal,
+    startIntent,
     pickWorkspace,
     sendUiStart,
-    waitUntilAcpEnabledThenStart,
+    enableThenStart,
     dispatch,
   ])
 
@@ -776,49 +798,33 @@ export function CodingAgentPanel({
     flash(ok ? codingHandoffCopy.copiedOk : codingHandoffCopy.clipboardFailed)
   }, [goal, effectiveWorkspace, page, pageContext, includeDialog, dialogDefault])
 
-  /**
-   * Workspace pick is async. If 启动 opened the picker, continue start once
-   * effectiveWorkspace is set — do not force a second pick or second click.
-   */
   useEffect(() => {
-    if (!open || !pendingStartAfterPickRef.current) return
-    if (!effectiveWorkspace) return
-    if (!threadId || !agentId || !cloudDisclosure || !goal.trim()) {
-      // Still missing other preconditions — clear sticky start, keep workspace.
+    const pending = pendingStartAfterPickRef.current
+    if (!open || !starting || !pending) return
+    const timer = window.setTimeout(() => {
+      if (pendingStartAfterPickRef.current !== pending) return
       pendingStartAfterPickRef.current = false
       setStarting(false)
-      return
-    }
+      setPickError("尚未收到工作区选择结果。草稿已保留，请核对后再次启动。")
+    }, 120000)
+    return () => window.clearTimeout(timer)
+  }, [open, starting])
+
+  useEffect(() => {
+    const start = pendingStartAfterPickRef.current
+    if (!open || !start || start.id !== pickedId) return
     pendingStartAfterPickRef.current = false
-    flash("工作区已绑定，正在启动…")
-    setStarting(true)
-    if (acpEnabledRef.current) {
-      sendUiStart()
+    setStarting(false)
+    if (!start.path || start.path !== effectiveWorkspace || start.intent !== startIntent || !startIntent.connected ||
+        !startIntent.composingTask || pendingConfirm || !startIntent.cloudDisclosure || !startIntent.goal.trim()) {
+      flash("任务或工作区已变化，草稿已保留。请核对后再启动。", 6000)
       return
     }
-    flash("正在启用本机 Agent 会话…")
-    chrome.runtime.sendMessage(
-      { type: "config.set", config: { acp: { enabled: true } } },
-      (resp?: { ok?: boolean; error?: string }) => {
-        const err = chrome.runtime.lastError?.message
-        if (err || (resp && resp.ok === false)) {
-          flash(err || resp?.error || "启用失败", 6000)
-          setStarting(false)
-          return
-        }
-        waitUntilAcpEnabledThenStart()
-      },
-    )
-  }, [
-    open,
-    effectiveWorkspace,
-    threadId,
-    agentId,
-    cloudDisclosure,
-    goal,
-    sendUiStart,
-    waitUntilAcpEnabledThenStart,
-  ])
+    // Reuse the normal launch and enablement path only for the same click.
+    setStarting(true)
+    if (acpEnabledRef.current) sendUiStart()
+    else enableThenStart()
+  }, [open, pickedId, effectiveWorkspace, startIntent, pendingConfirm, sendUiStart, enableThenStart])
 
   const toggleOpenLocalTerminal = useCallback((v: boolean) => {
     submitImmediateConfigSave({
@@ -1354,7 +1360,8 @@ export function CodingAgentPanel({
                       currentSelectionRef.current.revision !== state.activeThreadSelectionRevision ||
                       currentSelectionRef.current.selectionRevision !== state.activeCodingSelectionRevision || !cloudDisclosure) return
                   setStarting(true)
-                  sendCodingOperation(target, dispatch, { type: "acp.ui_start", cloud_disclosure_accepted: true }, captureCodingSelection(state),
+                  sendCodingOperation(target, dispatch, { type: "acp.ui_start", cloud_disclosure_accepted: true,
+                    request_id: "offer:" + crypto.randomUUID(), user_gesture: true }, captureCodingSelection(state),
                     () => currentSelectionRef.current.revision === state.activeThreadSelectionRevision &&
                       currentSelectionRef.current.selectionRevision === state.activeCodingSelectionRevision && currentSessionRef.current === target)
                 }}>启动选中提案（需确认）</button>

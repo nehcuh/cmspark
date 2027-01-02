@@ -15,8 +15,9 @@ import * as fs from "fs"
 
 const RENAME_RETRY_DELAYS_MS = [10, 20, 40, 80] as const
 
-function renameAtomicSync(from: string, to: string): void {
+function renameAtomicSync(from: string, to: string, beforeReplace?: () => void): void {
   for (let retries = 0; ; retries++) {
+    beforeReplace?.()
     try {
       fs.renameSync(from, to)
       return
@@ -36,11 +37,11 @@ export function atomicWriteJSON(filePath: string, data: unknown, mode: number = 
   atomicWriteText(filePath, JSON.stringify(data, null, 2), mode)
 }
 
-export function atomicWriteText(filePath: string, contents: string, mode: number = 0o600): void {
-  const tmp = `${filePath}.tmp-${process.pid}`
-  fs.writeFileSync(tmp, contents, { mode })
+export function atomicWriteText(filePath: string, contents: string, mode: number = 0o600, beforeReplace?: () => void): void {
+  const tmp = `${filePath}.tmp-${beforeReplace ? globalThis.crypto.randomUUID() : process.pid}`
+  fs.writeFileSync(tmp, contents, { mode, ...(beforeReplace ? { flag: "wx" } : {}) })
   try {
-    renameAtomicSync(tmp, filePath)
+    renameAtomicSync(tmp, filePath, beforeReplace)
   } catch (err) {
     try { fs.unlinkSync(tmp) } catch { /* ignore */ }
     throw err
