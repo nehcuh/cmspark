@@ -170,7 +170,13 @@ class Scenario:
         # Ask Chrome for the actual window count, independently of React state.
         script = """async()=> (await chrome.tabs.query({})).filter(t=>
           t.url===chrome.runtime.getURL('tabs/cockpit.html')).length"""
-        page.wait_for_function("async()=> (" + script + ")().then(n=>n>0)")
+        # Chrome can still list the preceding window while processing remove().
+        # Require a loaded document in the window claimed for the new request.
+        page.wait_for_function("""async()=>{
+          const {open, windowId}=await chrome.runtime.sendMessage({type:'cockpit.status'})
+          return open && (await chrome.tabs.query({})).some(t=>t.windowId===windowId &&
+            t.url===chrome.runtime.getURL('tabs/cockpit.html') && t.status==='complete')
+        }""")
         popups = [p for p in page.context.pages if urlsplit(p.url).path == "/tabs/cockpit.html"]
         check(len(popups) == 1, "missing or duplicated approval window")
         preview = popups[0].get_by_label("完整操作预览", exact=True)
