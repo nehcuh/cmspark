@@ -83,4 +83,4 @@ chmod 755 "${OUTPUT_BIN}"
 # Compute and display SHA256 for updating the TypeScript source
 BINARY_HASH=$(shasum -a 256 "${OUTPUT_BIN}" | awk '{print $1}')
 echo "[build-tray]         SHA256: ${BINARY_HASH}"
-echo "[build-tray]         Update SWIFT_TRAY_SHA256 in menu-bar-agent.ts with this hash"
+echo "[build-tray]         For local development update SWIFT_TRAY_SHA256 in swift-tray-bridge.ts with this hash"
